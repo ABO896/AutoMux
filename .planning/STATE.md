@@ -1,37 +1,33 @@
 ---
 gsd_state_version: 1.0
-milestone: v2.0
-milestone_name: Redesign & Platform Excellence
-status: Awaiting next milestone
-stopped_at: "Milestone v2.0 is now FULLY COMPLETE. This session closed both remaining open phases. Phase 9 (parallel-macro-execution): resumed the in-progress Round 2 UAT session (09-UAT.md), ran its 3 remaining device-verification checkpoints (macOS T9.1-T9.7, Windows 6.1-6.3 — first genuine Windows-device execution for this phase — and device confirmation of the 09-11 gap-closure fixes), all passed with no regressions; reconciled stale Round 1 entries; canonicalized 09-VERIFICATION.md to `passed`; added 09-SECURITY.md (threats_open: 0); transitioned via phase.complete. Phase 8 (hotkey-reliability-conflict-safety): its 08-VERIFICATION.md was stale (a commit-ordering artifact from June), so spawned gsd-verifier to independently re-confirm UX-11/12/13/14 against current source — no regressions from Phase 9's HOTKEY_BINDINGS consolidation or Phase 10's component extraction, 25/25 tests pass; created 08-UAT.md and ran its 2 device-test checkpoints (macOS Section 5 tests 5.1-5.6, Windows Section 6 tests 6.1-6.5), both passed — the first genuine execution of Phase 8's own device-test protocol; added 08-SECURITY.md (threats_open: 0); canonicalized 08-VERIFICATION.md to `passed`; transitioned via phase.complete. Both phase.complete calls incorrectly reset STATE.md's Current Position (they assume sequential phase advancement and don't detect that a later-numbered phase already finished) — corrected by hand each time. Separately, earlier in this session, closed backlog item 2026-07-24-process-picker-doesnt-select-clicked-app via /gsd-debug: target-app picker rebuilt every `<option>` DOM node on every open (SolidJS `<For>` reference-diffing + fast IPC round-trip beating human click latency), fixed with a reference-preserving merge in `handlePickerFocus` (commit e342635; a first attempt using solid-js/store's `reconcile()` regressed the picker to permanently stuck-loading since it's incompatible with this codebase's plain-createSignal convention — caught via user verification, corrected)."
-last_updated: "2026-08-04T17:27:06.473Z"
-last_activity: 2026-08-04
-last_activity_desc: Milestone v2.0 completed and archived
+milestone: v2.1
+milestone_name: Precision Binding & Targeting
+status: planning
+last_updated: "2026-08-06T13:38:18.352Z"
+last_activity: 2026-08-06
 progress:
-  total_phases: 6
-  completed_phases: 6
-  total_plans: 31
-  completed_plans: 31
-  percent: 100
-current_phase: 10
-current_phase_name: UI Redesign & Macro Management
+  total_phases: 0
+  completed_phases: 0
+  total_plans: 0
+  completed_plans: 0
+  percent: 0
 ---
 
 # Project State
 
 ## Project Reference
 
-See: .planning/PROJECT.md (updated 2026-06-02 — milestone v2.0 started)
+See: .planning/PROJECT.md (updated 2026-08-06 — milestone v2.1 started)
 
 **Core value:** A macro that was set up must fire reliably — platform permissions must be detected correctly and execution must be accurate.
-**Current focus:** Milestone v2.0 (Redesign & Platform Excellence) is 100% complete — all 6 phases done. Ready for `/gsd-complete-milestone` or a new milestone.
+**Current focus:** Milestone v2.1 (Precision Binding & Targeting) — trigger-key symbols + modifier combos, modifier-required binds, process-picker correctness, and a settings page with self-exclusion. Defining requirements.
 
 ## Current Position
 
-Phase: Milestone v2.0 complete
+Phase: Not started (defining requirements)
 Plan: —
-Status: Awaiting next milestone
-Last activity: 2026-08-04 — Milestone v2.0 completed and archived
+Status: Defining requirements
+Last activity: 2026-08-06 — Milestone v2.1 started
 
 ## Phase Summary
 

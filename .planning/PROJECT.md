@@ -2,7 +2,7 @@
 
 ## What This Is
 
-AutoMux is a cross-platform desktop auto-clicker and macro automation tool for macOS and Windows, built with Tauri 2, Rust, and SolidJS. It lets users define multi-step macros (clicks, keypresses, hold, timing, optional process targeting) and run them system-wide or scoped to a specific application, configuring them via a key-capture widget and running-process picker without needing to know system key codes or process names. Multiple macros run concurrently on both platforms — triggering one never blocks, delays, or cancels another. Users can fully manage their macro set post-creation (edit name/action/key/timing, delete) through a redesigned, Apple-inspired UI on macOS and a matching modern UI on Windows, with a global-hotkey system that supports the full practical key range, warns on binding conflicts, and clearly communicates when a bind is system-wide. It is aimed at users who need reliable, configurable input automation — gamers, productivity power users, and anyone who needs to automate repetitive mouse/keyboard tasks.
+AutoMux is a cross-platform desktop auto-clicker and macro automation tool for macOS and Windows, built with Tauri 2, Rust, and SolidJS. It lets users define multi-step macros (clicks, keypresses, hold, timing, optional process targeting) and run them system-wide or scoped to a specific application, configuring them via a key-capture widget and running-process picker without needing to know system key codes or process names. Multiple macros run concurrently on both platforms — triggering one never blocks, delays, or cancels another. Users can fully manage their macro set post-creation (edit name/action/key/timing, delete) through a redesigned, Apple-inspired UI on macOS and a matching modern UI on Windows, with a global-hotkey system that supports letters, digits and function keys, warns on binding conflicts, and clearly communicates when a bind is system-wide. It is aimed at users who need reliable, configurable input automation — gamers, productivity power users, and anyone who needs to automate repetitive mouse/keyboard tasks.
 
 ## Core Value
 
@@ -25,12 +25,20 @@ A macro that was set up must fire reliably — platform permissions must be dete
 - Security: every v2.0 phase (6-10) now has a threat register (`*-SECURITY.md`, phases 8/9 explicit, 6/7/10 folded into this review) — 0 open threats at the `high` block threshold across the milestone
 - Known open items carried into the next milestone: see Deferred Items in STATE.md (Phase 6 device-verification checklist never run under its own name; `macros-dont-fire-post-crash` debug session never device-confirmed; COMPAT-02 permission-detection-on-Tahoe-26 requirement unchecked) — all have since been indirectly re-exercised by later phases' passing device UAT with no related failures, but none has a first-party confirmation record
 
-## Next Milestone Goals
+## Current Milestone: v2.1 Precision Binding & Targeting
 
-Not yet defined — run `/gsd-new-milestone` to scope the next round of work. Candidates surfaced during v2.0:
-- Promote backlog item 999.1: settings page for app customization, including self-exclusion (prevent AutoMux from being a valid macro target for itself)
-- Consider closing the carried-forward device-verification debt (Phase 6 scenarios A/C/D, COMPAT-02) if it becomes user-visible
-- Distribution: code signing + auto-updater (DIST-01) and macOS notarization (DIST-02), previously deferred to "v3 scope"
+**Goal:** Make macro triggers precise and non-intrusive — bind any key or modifier combination without hijacking normal typing — and make app targeting actually select the app the user clicked.
+
+**Target features:**
+- Symbol/punctuation trigger keys bindable on both platforms (macOS forward-map gap; Windows OEM keys absent entirely)
+- Modifier combinations work end-to-end (Shift+9, Option+`, Ctrl+F), including the Windows premature-commit defect where pressing a modifier binds as the bare modifier
+- Triggers require a modifier — bare single-key binds no longer hijack ordinary typing (migration story needed for existing saved single-key binds)
+- Process picker correctness: no stuck "Loading" on first open, clicking a row selects that row, list is accurate and current
+- Settings page (promoted from backlog 999.1) with self-exclusion — AutoMux can never be its own macro target
+
+**Explicitly excluded this milestone:** `Fn`+key (no `KeyboardEvent` access in the WebView; would require moving capture into native Rust on macOS, and is firmware-level/unreachable on most Windows laptops). Digits — user-confirmed working 2026-08-06. Distribution/signing (DIST-01/02) and the Phase 6 device-verification debt remain deferred.
+
+**Scoping note:** This milestone reworks an area v2.0 recorded as validated (UX-13 "full practical hotkey key range"). That requirement's wording was broader than what its acceptance criteria actually tested — symbols were never mapped and combos were broken on Windows. New requirements here must be worded to the range genuinely under test.
 
 ## Requirements
 
@@ -73,7 +81,7 @@ Not yet defined — run `/gsd-new-milestone` to scope the next round of work. Ca
 - ✓ ERR-01: `auto-save-error` event surfaced in the UI — v2.0 Phase 7
 - ✓ UX-11: Hotkey conflict detection with explicit error/reassignment — v2.0 Phase 8
 - ✓ UX-12: Same-input-type concurrent-macro warning — v2.0 Phase 8
-- ✓ UX-13: Full practical hotkey key range (0-9, F1-F12, modifiers) — v2.0 Phase 8
+- ⚠️ UX-13: Hotkey key range — v2.0 Phase 8 *(partial: digits, F1-F12 and modifier bits shipped and verified; symbol/punctuation keys were never mapped, and modifier+key combos commit prematurely on Windows. The requirement's "full practical key range" wording exceeded what its acceptance criteria tested — the remainder is scoped into v2.1.)*
 - ✓ UX-14: Global (system-wide) hotkey verified on macOS + Windows, UI communicates it — v2.0 Phase 8
 - ✓ EXEC-01: Parallel macro execution on macOS, no block/queue/cancel — v2.0 Phase 9
 - ✓ EXEC-02: Parallel macro execution on Windows, no block/queue/cancel — v2.0 Phase 9
@@ -87,7 +95,7 @@ Not yet defined — run `/gsd-new-milestone` to scope the next round of work. Ca
 
 ### Active
 
-*(none — v2.0 shipped 2026-08-04; run `/gsd-new-milestone` to define the next set)*
+*v2.1 requirements are defined in `.planning/REQUIREMENTS.md` (created at milestone start 2026-08-06).*
 
 **Carried forward, not cleanly closed (see Deferred Items in STATE.md for full detail):**
 - **COMPAT-02**: Permissions detection accurate on macOS 26 Tahoe — no false negatives. Left unchecked: Phase 6's device-verification Scenario A (live permission-indicator update) was never confirmed under its own name. The underlying mechanism is unchanged since v1.2.0's PERM-01/RELY-06 fixes and has seen no related failure reports.
@@ -169,4 +177,4 @@ This document evolves at phase transitions and milestone boundaries.
 4. Update Context with current state
 
 ---
-*Last updated: 2026-08-04 — after v2.0 milestone shipped*
+*Last updated: 2026-08-06 — v2.1 milestone started*
