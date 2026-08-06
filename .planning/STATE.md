@@ -3,10 +3,10 @@ gsd_state_version: 1.0
 milestone: v2.1
 milestone_name: Precision Binding & Targeting
 status: planning
-last_updated: "2026-08-06T13:38:18.352Z"
+last_updated: "2026-08-06T14:10:22.000Z"
 last_activity: 2026-08-06
 progress:
-  total_phases: 0
+  total_phases: 3
   completed_phases: 0
   total_plans: 0
   completed_plans: 0
@@ -20,14 +20,14 @@ progress:
 See: .planning/PROJECT.md (updated 2026-08-06 — milestone v2.1 started)
 
 **Core value:** A macro that was set up must fire reliably — platform permissions must be detected correctly and execution must be accurate.
-**Current focus:** Milestone v2.1 (Precision Binding & Targeting) — trigger-key symbols + modifier combos, modifier-required binds, process-picker correctness, and a settings page with self-exclusion. Defining requirements.
+**Current focus:** Milestone v2.1 (Precision Binding & Targeting) — roadmap created (Phases 11–13, 29/29 requirements mapped). Awaiting roadmap approval before planning Phase 11.
 
 ## Current Position
 
-Phase: Not started (defining requirements)
+Phase: Not started (roadmap created, awaiting approval)
 Plan: —
-Status: Defining requirements
-Last activity: 2026-08-06 — Milestone v2.1 started
+Status: Roadmap created — Phase 11: Precision Trigger Binding & Safe Migration, Phase 12: Process Picker Correctness, Phase 13: Settings, Self-Exclusion & App Behavior
+Last activity: 2026-08-06 — ROADMAP.md/REQUIREMENTS.md/STATE.md written for v2.1
 
 ## Phase Summary
 
@@ -39,6 +39,9 @@ Last activity: 2026-08-06 — Milestone v2.1 started
 | 8 | Hotkey Reliability & Conflict Safety | UX-11, UX-12, UX-13, UX-14 | **Complete (2026-08-04)** — 6/6 plans done, verification refreshed and re-confirmed against current source, UAT device tests pass (macOS 5.1-5.6, Windows 6.1-6.5), 08-SECURITY.md threats_open: 0 |
 | 9 | Parallel Macro Execution | EXEC-01, EXEC-02 | **Complete (2026-08-04)** — 11/11 plans done, both Blocker gaps closed and independently re-verified against source, all UAT device tests pass (macOS T9.1-T9.7, Windows 6.1-6.3), 09-SECURITY.md threats_open: 0 |
 | 10 | UI Redesign & Macro Management | UI-01, UI-02, UI-03, UI-04, UX-08, UX-09, UX-10 | **Complete (2026-08-04)** — 22/23 human-verify items pass, item 4 (glass-blur) waived by user scope decision, item 5 (idle perf) confirmed via idle-input-lag-freeze fix |
+| 11 | Precision Trigger Binding & Safe Migration | BIND-01..11, MIGR-01..04 | Not started — roadmap created 2026-08-06 |
+| 12 | Process Picker Correctness | PICK-01..05 | Not started — roadmap created 2026-08-06 |
+| 13 | Settings, Self-Exclusion & App Behavior | SET-01..09 | Not started — roadmap created 2026-08-06; depends on Phase 12 |
 
 ## Accumulated Context
 
@@ -52,6 +55,8 @@ Last activity: 2026-08-06 — Milestone v2.1 started
 - kink-fixing and hotkey reliability (Phase 7+8) happens BEFORE the full UI/UX redesign (Phase 10)
 - Phase 10 (UI redesign) depends on Phase 6 because liquid glass APIs must be understood before implementation
 - Phase 9 (parallel execution) is independent and can proceed in parallel with Phase 7/8
+- **v2.1 roadmap (2026-08-06):** Phase 11 combines BIND (11 reqs) + MIGR (4 reqs) into one deliverable per research's strongest warning — shipping mandatory-modifier validation without the migration path turns every existing user's saved trigger into rejected state with no recovery. Not split further despite being large (15 reqs): BIND-09 (layout resolution) and BIND-10/11 (suppression) are separable in principle, but splitting them off would divide the safety boundary (BIND-11) from the policy change it guards (BIND-10) without reducing risk, and "coarse" granularity favors one coherent phase over four thinner ones. Phase 12 (PICK) is fully independent, sequenced second. Phase 13 (SET) depends on Phase 12 only for the picker-level self-exclusion filter (shared enumeration code path) — the StateActor-level authoritative gate is independent. This is exactly research's recommended 3-phase grouping (ARCHITECTURE.md §7); no deviation.
+- **Backlog item 999.1** (settings page + self-exclusion, captured 2026-07-24) promoted directly into v2.1 Phase 13 at roadmap creation (2026-08-06); its empty placeholder directory `.planning/phases/999.1-settings-page-app-customization-self-exclusion/` was deleted.
 
 ### Known Constraints
 
@@ -60,6 +65,9 @@ Last activity: 2026-08-06 — Milestone v2.1 started
 - UI-01: Liquid glass requires macOS 26+ APIs — cannot backport to Monterey/Ventura/Sonoma/Sequoia
 - UI-04: UI redesign must not increase idle memory/CPU overhead — keep AutoMux lightweight
 - SAFE-04: Lock ordering fix (release REGISTRY before CGEvent dispatch) is subtle — requires careful audit
+- **v2.1 — HotkeyBinding::matches asymmetry:** macOS is currently subset-match, Windows is exact-match, and `check_trigger_key_conflict` is exact-equality on both — Phase 11 must converge all three to exact-match masked to the 4 canonical modifier bits, or Ctrl+F / Ctrl+Shift+F can pass conflict detection yet double-fire on macOS only.
+- **v2.1 — emergency stop isolation:** the hardcoded Cmd/Ctrl+Shift+Q emergency-stop check must stay independent of any new shared modifier-matching helper introduced in Phase 11 — routing it through the same code as configurable hotkeys risks taking the emergency stop down with a matching-logic bug.
+- **v2.1 — CGEventTap mask:** narrowed to 8 event types post-v2.0 (G-09-1a fix); Phase 11's capture-UI work must not add `FlagsChanged` or any other type to the tap subscription — the WebView already receives everything the capture widget needs via `KeyboardEvent` modifier flags.
 
 ### Deferred Items
 
@@ -69,6 +77,9 @@ Last activity: 2026-08-06 — Milestone v2.1 started
 | Distribution | macOS notarization (DIST-02) | v3 scope | v1.2.0 roadmap creation |
 | UX | NamedKey schema migration (UX-04) | future | v1.2.0 roadmap creation |
 | UX | Cross-platform profile portability (UX-05) | future | v1.2.0 roadmap creation |
+| Trigger Binding | `Fn` + key bindings (BIND-F1) | future | v2.1 requirements definition |
+| Trigger Binding | Live layout-switch re-resolution of binding labels (BIND-F2) | future | v2.1 requirements definition |
+| Trigger Binding | Left/right modifier distinction (BIND-F3) | documented platform ceiling | v2.1 requirements definition |
 
 ## Deferred Items
 
@@ -87,9 +98,9 @@ Not deferred (resolved during this close-out): the `knowledge-base.md` debug-ses
 
 **Resume file:** None
 
-Last session: 2026-08-04T18:00:00.000Z
-Stopped at: Milestone v2.0 is now FULLY COMPLETE. This session closed both remaining open phases. Phase 9 (parallel-macro-execution): resumed the in-progress Round 2 UAT session (09-UAT.md), ran its 3 remaining device-verification checkpoints (macOS T9.1-T9.7, Windows 6.1-6.3 — first genuine Windows-device execution for this phase — and device confirmation of the 09-11 gap-closure fixes), all passed with no regressions; reconciled stale Round 1 entries; canonicalized 09-VERIFICATION.md to `passed`; added 09-SECURITY.md (threats_open: 0); transitioned via phase.complete. Phase 8 (hotkey-reliability-conflict-safety): its 08-VERIFICATION.md was stale (a commit-ordering artifact from June), so spawned gsd-verifier to independently re-confirm UX-11/12/13/14 against current source — no regressions from Phase 9's HOTKEY_BINDINGS consolidation or Phase 10's component extraction, 25/25 tests pass; created 08-UAT.md and ran its 2 device-test checkpoints (macOS Section 5 tests 5.1-5.6, Windows Section 6 tests 6.1-6.5), both passed — the first genuine execution of Phase 8's own device-test protocol; added 08-SECURITY.md (threats_open: 0); canonicalized 08-VERIFICATION.md to `passed`; transitioned via phase.complete. Both phase.complete calls incorrectly reset STATE.md's Current Position (they assume sequential phase advancement and don't detect that a later-numbered phase already finished) — corrected by hand each time. Separately, earlier in this session, closed backlog item 2026-07-24-process-picker-doesnt-select-clicked-app via /gsd-debug: target-app picker rebuilt every `<option>` DOM node on every open (SolidJS `<For>` reference-diffing + fast IPC round-trip beating human click latency), fixed with a reference-preserving merge in `handlePickerFocus` (commit e342635; a first attempt using solid-js/store's `reconcile()` regressed the picker to permanently stuck-loading since it's incompatible with this codebase's plain-createSignal convention — caught via user verification, corrected).
-Next: Milestone v2.0 is fully complete — all 6 phases (5-10) done, all requirements satisfied, both remaining SECURITY.md gates closed (0 open threats each). Recommended next step: run `/gsd-complete-milestone v2.0` to archive, or `/gsd-new-milestone` to scope the next round of work (e.g. promoting backlog item 999.1 — settings page for app customization).
+Last session: 2026-08-06T14:10:22.000Z
+Stopped at: v2.1 roadmap created via gsd-roadmapper. Wrote `.planning/ROADMAP.md` (appended v2.1 section: Phase 11 "Precision Trigger Binding & Safe Migration" [BIND-01..11, MIGR-01..04], Phase 12 "Process Picker Correctness" [PICK-01..05], Phase 13 "Settings, Self-Exclusion & App Behavior" [SET-01..09], depends on Phase 12), updated `.planning/REQUIREMENTS.md` Traceability table (all 29 requirements mapped, 0 orphans), updated this file, and removed the promoted Phase 999.1 backlog entry + its empty placeholder directory. Phase grouping follows research's recommended 3-phase split (ARCHITECTURE.md §7) with no deviation — BIND+MIGR kept as one deliverable per the pitfalls doc's strongest warning (never ship mandatory-modifier validation without the migration path).
+Next: Roadmap is awaiting user approval. Once approved, start with `/gsd-plan-phase 11` (highest-risk, sequenced first — touches the shared HOTKEY_BINDINGS matching semantic that both conflict detection and runtime dispatch depend on). Phase 12 can be planned/executed in parallel with Phase 11 if desired (fully independent subsystem). Phase 13 should follow Phase 12.
 
 ### Quick Tasks Completed
 
@@ -199,6 +210,9 @@ Plan 07-01 example comment contained 'updater' and matched 'sig.*upload', both o
 
 None. All milestone v2.0 blockers are resolved: Phase 8's device tests (macOS 5.1-5.6, Windows 6.1-6.5) passed 2026-08-04; Phase 9's real-device tests (T9.1-T9.7 macOS, 6.1-6.3 Windows) passed 2026-08-04; Phase 10's former blockers (10-03 UI-04 perf checkpoint, 10-06 human-verify checklist) resolved 2026-08-04. See Phase Summary above and each phase's *-VERIFICATION.md.
 
+v2.1 has no blockers yet — roadmap just created, no plans started.
+
 ## Operator Next Steps
 
-- Start the next milestone with /gsd-new-milestone
+- Review and approve the v2.1 roadmap (`.planning/ROADMAP.md`, Phases 11–13)
+- Once approved, start with `/gsd-plan-phase 11`

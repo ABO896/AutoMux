@@ -105,32 +105,32 @@ Which phases cover which requirements. Filled during roadmap creation.
 
 | Requirement | Phase | Status |
 |-------------|-------|--------|
-| BIND-01 | TBD | Pending |
-| BIND-02 | TBD | Pending |
-| BIND-03 | TBD | Pending |
-| BIND-04 | TBD | Pending |
-| BIND-05 | TBD | Pending |
-| BIND-06 | TBD | Pending |
-| BIND-07 | TBD | Pending |
-| BIND-08 | TBD | Pending |
-| BIND-09 | TBD | Pending |
-| BIND-10 | TBD | Pending |
-| BIND-11 | TBD | Pending |
-| MIGR-01 | TBD | Pending |
-| MIGR-02 | TBD | Pending |
-| MIGR-03 | TBD | Pending |
-| MIGR-04 | TBD | Pending |
-| PICK-01 | TBD | Pending |
-| PICK-02 | TBD | Pending |
-| PICK-03 | TBD | Pending |
-| PICK-04 | TBD | Pending |
-| PICK-05 | TBD | Pending |
-| SET-01 | TBD | Pending |
-| SET-02 | TBD | Pending |
-| SET-03 | TBD | Pending |
-| SET-04 | TBD | Pending |
-| SET-05 | TBD | Pending |
-| SET-06 | TBD | Pending |
-| SET-07 | TBD | Pending |
-| SET-08 | TBD | Pending |
-| SET-09 | TBD | Pending |
+| BIND-01 | Phase 11 | Pending |
+| BIND-02 | Phase 11 | Pending |
+| BIND-03 | Phase 11 | Pending |
+| BIND-04 | Phase 11 | Pending |
+| BIND-05 | Phase 11 | Pending |
+| BIND-06 | Phase 11 | Pending |
+| BIND-07 | Phase 11 | Pending |
+| BIND-08 | Phase 11 | Pending |
+| BIND-09 | Phase 11 | Pending |
+| BIND-10 | Phase 11 | Pending |
+| BIND-11 | Phase 11 | Pending |
+| MIGR-01 | Phase 11 | Pending |
+| MIGR-02 | Phase 11 | Pending |
+| MIGR-03 | Phase 11 | Pending |
+| MIGR-04 | Phase 11 | Pending |
+| PICK-01 | Phase 12 | Pending |
+| PICK-02 | Phase 12 | Pending |
+| PICK-03 | Phase 12 | Pending |
+| PICK-04 | Phase 12 | Pending |
+| PICK-05 | Phase 12 | Pending |
+| SET-01 | Phase 13 | Pending |
+| SET-02 | Phase 13 | Pending |
+| SET-03 | Phase 13 | Pending |
+| SET-04 | Phase 13 | Pending |
+| SET-05 | Phase 13 | Pending |
+| SET-06 | Phase 13 | Pending |
+| SET-07 | Phase 13 | Pending |
+| SET-08 | Phase 13 | Pending |
+| SET-09 | Phase 13 | Pending |

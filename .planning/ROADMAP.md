@@ -5,6 +5,7 @@
 - ✅ **v1.0 MVP** — Phases 1–4 (shipped 2026-05-30)
 - ✅ **v1.2.0 Reliability & Polish** — Phase 5 (shipped 2026-06-02; Phases 6–8 carried to v2.0)
 - ✅ **v2.0 Redesign & Platform Excellence** — Phases 6–10 (shipped 2026-08-04)
+- 🔄 **v2.1 Precision Binding & Targeting** — Phases 11–13 (in progress, started 2026-08-06)
 
 ## Phases
 
@@ -42,6 +43,53 @@ Full phase details: `.planning/milestones/v2.0-ROADMAP.md`
 
 </details>
 
+### 🔄 v2.1 Precision Binding & Targeting (Phases 11–13) — IN PROGRESS
+
+**Goal:** Make macro triggers precise and non-intrusive — bind any key or modifier combination without hijacking normal typing — and make app targeting actually select the app the user clicked.
+
+- [ ] **Phase 11: Precision Trigger Binding & Safe Migration** - Bind any key/symbol/modifier combo reliably and identically on both platforms, with mandatory-modifier enforcement and fail-closed migration of legacy bare-key triggers
+- [ ] **Phase 12: Process Picker Correctness** - Fix stuck-Loading, wrong-row-click, and stale-list defects in the running-app picker
+- [ ] **Phase 13: Settings, Self-Exclusion & App Behavior** - Add a settings page for self-exclusion, configurable emergency stop, start-on-login, tray, and global enable/disable
+
+## Phase Details
+
+### Phase 11: Precision Trigger Binding & Safe Migration
+**Goal**: Users can bind a macro trigger to any letter, digit, symbol, or punctuation key combined with a modifier — captured correctly, matched exactly and identically on both platforms, displayed in each platform's native convention — while every pre-v2.1 saved trigger is preserved through migration rather than silently broken by the new mandatory-modifier rule.
+**Depends on**: Nothing (first phase of v2.1 milestone)
+**Requirements**: BIND-01, BIND-02, BIND-03, BIND-04, BIND-05, BIND-06, BIND-07, BIND-08, BIND-09, BIND-10, BIND-11, MIGR-01, MIGR-02, MIGR-03, MIGR-04
+**Success Criteria** (what must be TRUE):
+  1. User can bind a macro trigger to any letter, digit, symbol, or punctuation key plus a modifier (e.g. Shift+9, Option+`, Ctrl+F) on both macOS and Windows, and the trigger is stored as a physical keycode + modifier bitmask (never a resolved character) so it survives non-US keyboard layouts.
+  2. Pressing a modifier key alone during capture never commits a binding on either platform — capture keeps waiting for a real key — and a trigger without at least one modifier is rejected everywhere it could be created (capture widget AND any direct backend call), with a clear explanation shown to the user.
+  3. A binding fires on its exact modifier combination only — e.g. a macro bound to Ctrl+F does not also fire on Ctrl+Shift+F — identically on macOS and Windows, and hotkey conflict detection agrees with runtime dispatch on both platforms. The bound combination displays in each platform's native convention (macOS glyph order, Windows plus-joined words), resolved against the user's actual active keyboard layout.
+  4. When a bound trigger fires, the triggering keystroke is suppressed and does not reach the focused app — except the emergency stop always fires and is never suppressed, and a keystroke is never suppressed when its bound macro did not actually fire.
+  5. Opening AutoMux with a pre-v2.1 profile preserves every bare-key macro, disables it, and visibly flags it as needing a new trigger (never deleted, never auto-assigned a modifier, never left able to fire); the user can rebind it through the existing key-capture widget to clear the flag; and reloading or re-running migration on the same profile twice produces an identical result, with the profile on disk untouched by a failed load.
+**Plans**: TBD
+**UI hint**: yes
+
+### Phase 12: Process Picker Correctness
+**Goal**: The process-picker UI component accurately reflects currently-running apps and responds correctly to every click, on both macOS and Windows.
+**Depends on**: Nothing (independent of Phase 11 — different files, no shared Intent variants)
+**Requirements**: PICK-01, PICK-02, PICK-03, PICK-04, PICK-05
+**Success Criteria** (what must be TRUE):
+  1. Opening the process picker for the first time in a session shows the app list immediately on both platforms — no stuck "Loading" state, ever.
+  2. Clicking anywhere within a row selects that row, regardless of where within the row the click lands, on both platforms.
+  3. The picker list always reflects currently-running apps — no stale entries for apps that have quit, no missing entries for apps that just launched — and the user can force a refresh on demand.
+  4. A macro's selected target app persists correctly through save, reopening its card, and a full app restart.
+**Plans**: TBD
+**UI hint**: yes
+
+### Phase 13: Settings, Self-Exclusion & App Behavior
+**Goal**: Users can configure app-level behavior — self-exclusion, the emergency-stop combination, start-on-login, tray minimization, and a global macro on/off switch — from a dedicated settings page, and AutoMux can never target or inject into itself regardless of how a target was set.
+**Depends on**: Phase 12 (the picker-level self-exclusion filter shares the running-apps enumeration code path Phase 12 reworks; the StateActor-level authoritative gate itself is independent)
+**Requirements**: SET-01, SET-02, SET-03, SET-04, SET-05, SET-06, SET-07, SET-08, SET-09
+**Success Criteria** (what must be TRUE):
+  1. User can open a settings page from the main UI, and every change made there persists across app restarts in storage kept separate from macro profiles.
+  2. AutoMux never appears in the process picker's app list, and setting it as a macro's target through any other path (including a hand-edited profile) is rejected; a macro can never inject input into AutoMux itself regardless of how its target was set.
+  3. User can configure the emergency-stop key combination from settings, and the emergency stop keeps working at all times — if a configured combination fails to register, it silently falls back to the built-in Cmd/Ctrl+Shift+Q rather than leaving no working emergency stop.
+  4. User can disable and re-enable every macro at once from a single global control, configure AutoMux to start automatically on login, and configure it to minimize to the system tray.
+**Plans**: TBD
+**UI hint**: yes
+
 ## Progress
 
 | Phase | Milestone | Plans Complete | Status | Completed |
@@ -56,17 +104,10 @@ Full phase details: `.planning/milestones/v2.0-ROADMAP.md`
 | 8. Hotkey Reliability & Conflict Safety | v2.0 | 6/6 | Complete | 2026-08-04 |
 | 9. Parallel Macro Execution | v2.0 | 11/11 | Complete | 2026-08-04 |
 | 10. UI Redesign & Macro Management | v2.0 | 6/6 | Complete | 2026-08-04 |
+| 11. Precision Trigger Binding & Safe Migration | v2.1 | 0/TBD | Not started | - |
+| 12. Process Picker Correctness | v2.1 | 0/TBD | Not started | - |
+| 13. Settings, Self-Exclusion & App Behavior | v2.1 | 0/TBD | Not started | - |
 
 ## Backlog
 
-### Phase 999.1: Settings page for app customization, including self-exclusion (BACKLOG)
-
-**Goal:** [Captured for future planning]
-**Requirements:** TBD
-**Plans:** 0 plans
-
-Captured 2026-07-24 during the Phase 10 (10-03) UAT checkpoint: a dedicated settings page where users can tweak app-level behavior, starting with an option to exclude AutoMux itself as a valid macro target — preventing a macro/autoclick from firing on AutoMux's own window/process and causing runaway self-triggering chaos.
-
-Plans:
-
-- [ ] TBD (promote with /gsd-review-backlog when ready)
+_(empty — Phase 999.1 "Settings page for app customization, including self-exclusion" was promoted into v2.1 Phase 13 on 2026-08-06; its requirements are now SET-01..09.)_
