@@ -24,7 +24,7 @@ See: .planning/PROJECT.md (updated 2026-08-06 — milestone v2.1 started)
 
 ## Current Position
 
-Phase: Not started (roadmap created, awaiting approval)
+Phase: Not started (roadmap approved 2026-08-06 — ready to plan Phase 11)
 Plan: —
 Status: Roadmap created — Phase 11: Precision Trigger Binding & Safe Migration, Phase 12: Process Picker Correctness, Phase 13: Settings, Self-Exclusion & App Behavior
 Last activity: 2026-08-06 — ROADMAP.md/REQUIREMENTS.md/STATE.md written for v2.1
