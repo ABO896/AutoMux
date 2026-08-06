@@ -1,0 +1,1 @@
+{"content":"Input Monitoring deep link URL scheme: x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent — opens System Settings directly to Input Monitoring pane. The opener plugin already used for Accessibility can open this URL.","source":"web","provider":"websearch","confidence":"LOW","fetched_at":"2026-06-17T18:31:56.578Z","ttl":86400000,"kind":"web"}
