@@ -81,6 +81,14 @@ Last activity: 2026-08-06 — ROADMAP.md/REQUIREMENTS.md/STATE.md written for v2
 | Trigger Binding | Live layout-switch re-resolution of binding labels (BIND-F2) | future | v2.1 requirements definition |
 | Trigger Binding | Left/right modifier distinction (BIND-F3) | documented platform ceiling | v2.1 requirements definition |
 
+### Pending Todos
+
+| Title | Area | Severity | Captured |
+|-------|------|----------|----------|
+| Windows hotkey binding limited to single letters | general | major | 2026-09-20 |
+| Accessibility permission prompt shows on Windows | general | minor | 2026-09-20 |
+| Unclear whether macro engine is on or off | ui | minor | 2026-09-20 |
+
 ## Deferred Items
 
 Items acknowledged and deferred at v2.0 milestone close on 2026-08-04:
