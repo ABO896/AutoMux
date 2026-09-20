@@ -1,16 +1,20 @@
 ---
-gsd_state_version: 1.0
+gsd_state_version: "1.0"
 milestone: v2.1
-milestone_name: Precision Binding & Targeting
+milestone_name: Precision Binding & Targeting (Phases 11–13) — IN PROGRESS
+current_phase_name: roadmap approved 2026-08-06 — ready to plan Phase 11
 status: planning
-last_updated: "2026-08-06T14:10:22.000Z"
+stopped_at: Phase 11 context gathered
+last_updated: "2026-09-20T15:29:06.211Z"
 last_activity: 2026-08-06
+last_activity_desc: ROADMAP.md/REQUIREMENTS.md/STATE.md written for v2.1
+state_head: 9b1faa6595eac49ec90a76ecf143fcc34cb26316
 progress:
   total_phases: 3
-  completed_phases: 0
+  completed_phases: 10
   total_plans: 0
   completed_plans: 0
-  percent: 0
+  percent: 100
 ---
 
 # Project State
@@ -104,10 +108,10 @@ Not deferred (resolved during this close-out): the `knowledge-base.md` debug-ses
 
 ## Session Continuity
 
-**Resume file:** None
+**Resume file:** .planning/phases/11-precision-trigger-binding-safe-migration/11-CONTEXT.md
 
-Last session: 2026-08-06T14:10:22.000Z
-Stopped at: v2.1 roadmap created via gsd-roadmapper. Wrote `.planning/ROADMAP.md` (appended v2.1 section: Phase 11 "Precision Trigger Binding & Safe Migration" [BIND-01..11, MIGR-01..04], Phase 12 "Process Picker Correctness" [PICK-01..05], Phase 13 "Settings, Self-Exclusion & App Behavior" [SET-01..09], depends on Phase 12), updated `.planning/REQUIREMENTS.md` Traceability table (all 29 requirements mapped, 0 orphans), updated this file, and removed the promoted Phase 999.1 backlog entry + its empty placeholder directory. Phase grouping follows research's recommended 3-phase split (ARCHITECTURE.md §7) with no deviation — BIND+MIGR kept as one deliverable per the pitfalls doc's strongest warning (never ship mandatory-modifier validation without the migration path).
+Last session: 2026-09-20T15:29:06.200Z
+Stopped at: Phase 11 context gathered
 Next: Roadmap is awaiting user approval. Once approved, start with `/gsd-plan-phase 11` (highest-risk, sequenced first — touches the shared HOTKEY_BINDINGS matching semantic that both conflict detection and runtime dispatch depend on). Phase 12 can be planned/executed in parallel with Phase 11 if desired (fully independent subsystem). Phase 13 should follow Phase 12.
 
 ### Quick Tasks Completed
