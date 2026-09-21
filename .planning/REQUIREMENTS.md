@@ -15,15 +15,15 @@
 
 - [ ] **BIND-01**: User can bind a macro trigger to a symbol or punctuation key (`- = [ ] ; ' \ , . / ` + backtick, and the Windows OEM equivalents) on both macOS and Windows
 - [ ] **BIND-02**: User can bind a macro trigger to a modifier + key combination (e.g. Shift+9, Option+backtick, Ctrl+F) and the full combination is captured, not just the first key pressed
-- [ ] **BIND-03**: Pressing a modifier key alone during capture does not commit a binding — capture waits for a non-modifier key before committing
-- [ ] **BIND-04**: A macro trigger requires at least one modifier; a bare single-key trigger is rejected with a clear message explaining why
-- [ ] **BIND-05**: Modifier matching is exact and identical on macOS and Windows — a binding of Ctrl+F fires on Ctrl+F only, and never on Ctrl+Shift+F
-- [ ] **BIND-06**: Hotkey conflict detection agrees with runtime matching on both platforms — any two bindings the conflict check permits cannot both fire on the same keypress
+- [x] **BIND-03**: Pressing a modifier key alone during capture does not commit a binding — capture waits for a non-modifier key before committing
+- [x] **BIND-04**: A macro trigger requires at least one modifier; a bare single-key trigger is rejected with a clear message explaining why
+- [x] **BIND-05**: Modifier matching is exact and identical on macOS and Windows — a binding of Ctrl+F fires on Ctrl+F only, and never on Ctrl+Shift+F
+- [x] **BIND-06**: Hotkey conflict detection agrees with runtime matching on both platforms — any two bindings the conflict check permits cannot both fire on the same keypress
 - [ ] **BIND-07**: The UI displays a bound combination in each platform's native convention (macOS glyph order `⌃⌥⇧⌘` unseparated; Windows plus-joined words) so the user can confirm a combination registered as a combination
 - [ ] **BIND-08**: A trigger is persisted as a physical keycode plus a modifier bitmask, never as a resolved character
 - [ ] **BIND-09**: Display labels for bound keys resolve against the user's active keyboard layout (macOS `UCKeyTranslate`, Windows `ToUnicodeEx`), so a non-US layout shows the character that key actually produces
-- [ ] **BIND-10**: When a macro's trigger fires, the triggering keystroke is suppressed and does not reach the focused application
-- [ ] **BIND-11**: Suppression never applies to the emergency stop, and never prevents a key from reaching applications when the bound macro did not fire
+- [x] **BIND-10**: When a macro's trigger fires, the triggering keystroke is suppressed and does not reach the focused application
+- [x] **BIND-11**: Suppression never applies to the emergency stop, and never prevents a key from reaching applications when the bound macro did not fire
 
 ### Binding Migration (MIGR)
 
@@ -107,15 +107,15 @@ Which phases cover which requirements. Filled during roadmap creation.
 |-------------|-------|--------|
 | BIND-01 | Phase 11 | Pending |
 | BIND-02 | Phase 11 | Pending |
-| BIND-03 | Phase 11 | Pending |
-| BIND-04 | Phase 11 | Pending |
-| BIND-05 | Phase 11 | Pending |
-| BIND-06 | Phase 11 | Pending |
+| BIND-03 | Phase 11 | Complete |
+| BIND-04 | Phase 11 | Complete |
+| BIND-05 | Phase 11 | Complete |
+| BIND-06 | Phase 11 | Complete |
 | BIND-07 | Phase 11 | Pending |
 | BIND-08 | Phase 11 | Pending |
 | BIND-09 | Phase 11 | Pending |
-| BIND-10 | Phase 11 | Pending |
-| BIND-11 | Phase 11 | Pending |
+| BIND-10 | Phase 11 | Complete |
+| BIND-11 | Phase 11 | Complete |
 | MIGR-01 | Phase 11 | Pending |
 | MIGR-02 | Phase 11 | Pending |
 | MIGR-03 | Phase 11 | Pending |
