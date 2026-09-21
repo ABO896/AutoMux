@@ -63,7 +63,17 @@ Full phase details: `.planning/milestones/v2.0-ROADMAP.md`
   3. A binding fires on its exact modifier combination only — e.g. a macro bound to Ctrl+F does not also fire on Ctrl+Shift+F — identically on macOS and Windows, and hotkey conflict detection agrees with runtime dispatch on both platforms. The bound combination displays in each platform's native convention (macOS glyph order, Windows plus-joined words), resolved against the user's actual active keyboard layout.
   4. When a bound trigger fires, the triggering keystroke is suppressed and does not reach the focused app — except the emergency stop always fires and is never suppressed, and a keystroke is never suppressed when its bound macro did not actually fire.
   5. Opening AutoMux with a pre-v2.1 profile preserves every bare-key macro, disables it, and visibly flags it as needing a new trigger (never deleted, never auto-assigned a modifier, never left able to fire); the user can rebind it through the existing key-capture widget to clear the flag; and reloading or re-running migration on the same profile twice produces an identical result, with the profile on disk untouched by a failed load.
-**Plans**: TBD
+**Plans**: 9 plans across 5 waves
+Plans:
+- [ ] 11-01-PLAN.md — Shared `hotkey` module: chord normalizer, exact matcher, trigger validator, swallow decision (wave 1)
+- [ ] 11-02-PLAN.md — Frontend capture: punctuation tables, modifier classification, native-convention chord display (wave 1)
+- [ ] 11-03-PLAN.md — Schema version, legacy-key retention, total idempotent migration, backup + parse guard (wave 2)
+- [ ] 11-04-PLAN.md — Migration UI: TS mirror, dimmed flagged card, badge, one-time notice (wave 2)
+- [ ] 11-05-PLAN.md — StateActor enforcement on all four mutation paths, flag clearing, flagged-enable refusal (wave 3)
+- [ ] 11-06-PLAN.md — macOS suppression: core-graphics decision, active tap, will-fire snapshot, key-up (wave 4)
+- [ ] 11-07-PLAN.md — Windows hook parity: scancode normalization, modifier tracking, suppression (wave 5)
+- [ ] 11-08-PLAN.md — BIND-09 layout-aware key labels (UCKeyTranslate / ToUnicodeEx) + cached frontend (wave 5)
+- [ ] 11-09-PLAN.md — Folded todos: unambiguous engine indicator, three-state macro cue, Windows permission gate (wave 4)
 **UI hint**: yes
 
 ### Phase 12: Process Picker Correctness
