@@ -1,7 +1,7 @@
 import type { Component } from "solid-js";
 import { Show, For } from "solid-js";
 import KeyCaptureField from "./KeyCaptureField";
-import { resolveKeyName } from "../keymap";
+import { formatChord, resolveKeyName } from "../keymap";
 import type { TriggerMode, InputEvent, ActionSequence, RunningApp } from "../App";
 
 // D-13 (10-04 Task 2): shared field set used by BOTH the "New Macro" create
@@ -54,6 +54,7 @@ interface MacroFormProps {
   // can coexist on the same form without one clobbering the other's state.
   actionKeyCode: () => number | null;
   actionKeyRecording: () => boolean;
+  triggerCaptureError?: () => string | null;
   onActionKeyStartCapture: () => void;
   onActionKeyCancelCapture: () => void;
 
@@ -191,11 +192,14 @@ const MacroForm: Component<MacroFormProps> = (props) => {
         </select>
         <KeyCaptureField
           label={() =>
-            props.triggerKeyCode() !== null ? resolveKeyName(props.triggerKeyCode()!) : "Click to set key…"
+            props.triggerKeyCode() !== null
+              ? formatChord(props.triggerKeyCode(), props.triggerKeyModifiers())
+              : "Click to set key…"
           }
           hasValue={() => props.triggerKeyCode() !== null}
           recording={props.triggerKeyRecording}
           recordingModifierChips={props.recordingModifierChips}
+          captureError={props.triggerCaptureError}
           onStartCapture={() => props.onTriggerKeyStartCapture()}
           onCancelRecording={() => props.onTriggerKeyCancelCapture()}
         />

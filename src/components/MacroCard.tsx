@@ -1,7 +1,7 @@
 import type { Component } from "solid-js";
 import { Show, For } from "solid-js";
 import MacroForm, { type MacroFormSubmitValues } from "./MacroForm";
-import { resolveKeyName } from "../keymap";
+import { formatChord } from "../keymap";
 import { formatStep, type MacroConfig, type RunningState, type TriggerMode, type RunningApp } from "../App";
 
 // D-13/D-14 (UX-09/UX-08): one macro card — normal display, full inline
@@ -46,6 +46,7 @@ interface MacroCardProps {
   editTriggerKeyCode: () => number | null;
   editTriggerKeyModifiers: () => number;
   editTriggerKeyRecording: () => boolean;
+  editTriggerCaptureError: () => string | null;
   onEditTriggerKeyStartCapture: () => void;
   onEditTriggerKeyCancelCapture: () => void;
   editActionKeyCode: () => number | null;
@@ -129,6 +130,7 @@ const MacroCard: Component<MacroCardProps> = (props) => {
                 triggerKeyCode={props.editTriggerKeyCode}
                 triggerKeyModifiers={props.editTriggerKeyModifiers}
                 triggerKeyRecording={props.editTriggerKeyRecording}
+                triggerCaptureError={props.editTriggerCaptureError}
                 onTriggerKeyStartCapture={props.onEditTriggerKeyStartCapture}
                 onTriggerKeyCancelCapture={props.onEditTriggerKeyCancelCapture}
                 actionKeyCode={props.editActionKeyCode}
@@ -212,7 +214,7 @@ const MacroCard: Component<MacroCardProps> = (props) => {
               </div>
               <div class="flex items-center gap-1 shrink-0">
                 <span class="font-mono">
-                  {props.macro.trigger_key !== null ? resolveKeyName(props.macro.trigger_key) : "Set key…"}
+                  {props.macro.trigger_key !== null ? formatChord(props.macro.trigger_key, props.macro.trigger_modifiers) : "Set key…"}
                 </span>
                 <span class="text-text-muted">({props.macro.trigger_mode})</span>
                 <span>↗ Global</span>

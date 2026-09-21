@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
-import { domKeycodeToNative, resolveKeyName } from "./keymap";
+import { IS_MACOS, domKeycodeToNative, formatChord, isModifierCode, resolveKeyName } from "./keymap";
 import { getStoredPreference, applyTheme, type ThemePreference } from "./theme";
 import Sidebar from "./components/Sidebar";
 import ThemeToggle from "./components/ThemeToggle";
@@ -152,7 +152,6 @@ function computeRunningState(macro: MacroConfig, state: AppState): RunningState 
  * (line 131) — same detection, different scope, identical bit output.
  */
 function computeModifiers(e: KeyboardEvent): number {
-  const IS_MACOS = navigator.userAgent.toLowerCase().includes("mac");
   if (IS_MACOS) {
     let m = 0;
     if (e.shiftKey) m |= 0x020000;
@@ -170,42 +169,31 @@ function computeModifiers(e: KeyboardEvent): number {
   }
 }
 
-/**
- * UX-13 (C-5): Map a platform-native modifier bitmask to the list of label
- * strings to render as preview chips. Order is SEMANTIC (Shift → Ctrl → Alt →
- * Cmd/Win), independent of press order. Bits not present in `bits` are
- * omitted from the result.
- *
- * Bit values mirror computeModifiers above and the Rust constants pinned
- * by `cg_event_flag_constants` and `windows_mod_constants` tests in 08-01.
- */
-function modifierChips(bits: number): string[] {
-  const IS_MACOS = navigator.userAgent.toLowerCase().includes("mac");
-  if (IS_MACOS) {
-    const order: Array<[number, string]> = [
-      [0x020000, "Shift"],
-      [0x040000, "Ctrl"],
-      [0x080000, "Option"],
-      [0x100000, "⌘"],
-    ];
-    return order.filter(([bit]) => (bits & bit) === bit).map(([, label]) => label);
-  } else {
-    const order: Array<[number, string]> = [
-      [0x0004, "Shift"],
-      [0x0002, "Ctrl"],
-      [0x0001, "Alt"],
-      [0x0008, "Win"],
-    ];
-    return order.filter(([bit]) => (bits & bit) === bit).map(([, label]) => label);
-  }
-}
-
 // ── App ─────────────────────────────────────────────────────────
 
 export type Tab = "dashboard" | "profiles";
 
 // Module-level listener ref — survives across renders; prevents double-attach (T-03-08)
 let _keyCaptureListener: ((e: KeyboardEvent) => void) | null = null;
+// keyup / blur companions of the keydown listener — always attached and
+// removed together via detachCapture() so none can be stranded (T-11-02-03).
+let _keyCaptureKeyUp: ((e: KeyboardEvent) => void) | null = null;
+let _keyCaptureBlur: (() => void) | null = null;
+
+function detachCapture() {
+  if (_keyCaptureListener) {
+    document.removeEventListener("keydown", _keyCaptureListener, true);
+    _keyCaptureListener = null;
+  }
+  if (_keyCaptureKeyUp) {
+    document.removeEventListener("keyup", _keyCaptureKeyUp, true);
+    _keyCaptureKeyUp = null;
+  }
+  if (_keyCaptureBlur) {
+    window.removeEventListener("blur", _keyCaptureBlur);
+    _keyCaptureBlur = null;
+  }
+}
 
 function App() {
   // WR-01: Scoped inside App() so it does not outlive the component instance
@@ -291,6 +279,9 @@ function App() {
   // Set in startCapture's onKeyDown; cleared on commit. The C-5 chip in
   // Plan 08-05 Task 2 reads this signal to render the modifier preview row.
   const [recordingModifiers, setRecordingModifiers] = createSignal<number>(0);
+  // D-06: inline message shown under the trigger-key widget when a bare key
+  // (no modifier) is pressed; capture stays open for an immediate retry.
+  const [captureError, setCaptureError] = createSignal<string | null>(null);
   // D-11/D-12: the new-macro form's Key Press action-input capture state —
   // distinct from the trigger-key capture state above so the two can
   // coexist on the same form (MacroForm renders both KeyCaptureField
@@ -453,10 +444,7 @@ function App() {
   // Cleanup dangling key capture listener on component unmount (T-03-08)
   onCleanup(() => {
     requestAccessCancelled = true;
-    if (_keyCaptureListener) {
-      document.removeEventListener("keydown", _keyCaptureListener, true);
-      _keyCaptureListener = null;
-    }
+    detachCapture();
     clearPending();
   });
 
@@ -657,10 +645,7 @@ function App() {
     setEditingCardId(null);
     setEditFormCapturingSlot(null);
     setTriggerKeyRecording(false);
-    if (_keyCaptureListener) {
-      document.removeEventListener("keydown", _keyCaptureListener, true);
-      _keyCaptureListener = null;
-    }
+    detachCapture();
   }
 
   // UX-09: full-field save — generalizes the 10-01 tracer's name-only
@@ -692,45 +677,78 @@ function App() {
     }
   }
 
+  // Live echo of held modifiers, native convention (formatChord). Single-element
+  // array keeps KeyCaptureField's chip markup unchanged.
+  const recordingChips = () => {
+    const c = formatChord(null, recordingModifiers());
+    return c ? [c] : [];
+  };
+
   // @architect: Single-listener invariant via module-level ref (T-03-08)
   // UX-13: `onCommit` receives the platform-native (keycode, modifiers) pair
   // — both must be forwarded to the IPC calls (bind_hotkey, set_macro_trigger_key,
   // or add_macro) so the backend can do the conflict check.
-  function startCapture(onCommit: (nativeCode: number, modifiers: number) => void) {
+  function startCapture(
+    onCommit: (nativeCode: number, modifiers: number) => void,
+    opts: { requireModifier?: boolean } = {},
+  ) {
     // Remove any prior stale listener before attaching a new one (Pitfall 2)
-    if (_keyCaptureListener) {
-      document.removeEventListener("keydown", _keyCaptureListener, true);
-      _keyCaptureListener = null;
-    }
+    detachCapture();
     setTriggerKeyRecording(true);
     setRecordingModifiers(0);
+    setCaptureError(null);
+
+    function finish() {
+      setTriggerKeyRecording(false);
+      setRecordingModifiers(0);
+      detachCapture();
+    }
 
     function onKeyDown(e: KeyboardEvent) {
       e.preventDefault();
       e.stopPropagation();
-      if (e.key === "Escape") {
-        setTriggerKeyRecording(false);
-        setRecordingModifiers(0);
-        document.removeEventListener("keydown", onKeyDown, true);
-        _keyCaptureListener = null;
-        return;
-      }
-      // UX-13: capture the currently-held modifier bits BEFORE the keycode
-      // lookup. The C-5 chip in Plan 08-05 reads `recordingModifiers()` to
-      // show "⌘" / "Shift" / etc. while the user is still pressing.
+      if (e.isComposing || e.repeat) return;
+      // UX-13 / D-05: live-echo the currently-held modifier bits on every event.
       const mods = computeModifiers(e);
       setRecordingModifiers(mods);
+      // BIND-03: classify by e.code — a modifier keypress never commits.
+      if (isModifierCode(e.code)) return;
+      // D-08: Escape alone cancels; Modifier+Escape falls through and commits.
+      if (e.code === "Escape" && mods === 0) {
+        setCaptureError(null);
+        finish();
+        return;
+      }
       // Use e.code as lookup key to avoid F12/ArrowLeft collision — see keymap.ts
       const nativeCode = domKeycodeToNative(e.code);
       if (nativeCode === null) return;
+      // D-06: a trigger needs a modifier. Reject inline, keep capture open.
+      if (opts.requireModifier && mods === 0) {
+        setCaptureError(
+          "A trigger needs a modifier (Ctrl, Alt, Shift or " +
+            (IS_MACOS ? "Cmd" : "Win") +
+            ") so normal typing is not hijacked.",
+        );
+        return;
+      }
+      setCaptureError(null);
       onCommit(nativeCode, mods);
-      setTriggerKeyRecording(false);
-      setRecordingModifiers(0);
-      document.removeEventListener("keydown", onKeyDown, true);
-      _keyCaptureListener = null;
+      finish();
+    }
+    function onKeyUp(e: KeyboardEvent) {
+      // F1: refresh the echo when a modifier is released.
+      setRecordingModifiers(computeModifiers(e));
+    }
+    function onBlur() {
+      setCaptureError(null);
+      finish();
     }
     _keyCaptureListener = onKeyDown;
+    _keyCaptureKeyUp = onKeyUp;
+    _keyCaptureBlur = onBlur;
     document.addEventListener("keydown", onKeyDown, true);
+    document.addEventListener("keyup", onKeyUp, true);
+    window.addEventListener("blur", onBlur);
   }
 
   // @architect: Guard prevents duplicate in-flight request (T-03-12); re-fetches on every open (D-06)
@@ -1262,6 +1280,7 @@ function App() {
                 triggerKeyCode={newMacroTriggerKeyCode}
                 triggerKeyModifiers={newMacroTriggerModifiers}
                 triggerKeyRecording={() => triggerKeyRecording() && formCapturingSlot() === "trigger"}
+                triggerCaptureError={captureError}
                 onTriggerKeyStartCapture={() => {
                   // Cancel any in-progress card edit before starting form capture
                   if (editingCardId() !== null) {
@@ -1272,15 +1291,13 @@ function App() {
                     setNewMacroTriggerKeyCode(nativeCode);
                     setNewMacroTriggerModifiers(mods);
                     setFormCapturingSlot(null);
-                  });
+                  }, { requireModifier: true });
                 }}
                 onTriggerKeyCancelCapture={() => {
+                  setCaptureError(null);
                   setTriggerKeyRecording(false);
                   setFormCapturingSlot(null);
-                  if (_keyCaptureListener) {
-                    document.removeEventListener("keydown", _keyCaptureListener, true);
-                    _keyCaptureListener = null;
-                  }
+                  detachCapture();
                 }}
                 actionKeyCode={newMacroActionKeyCode}
                 actionKeyRecording={() => triggerKeyRecording() && formCapturingSlot() === "action"}
@@ -1297,12 +1314,9 @@ function App() {
                 onActionKeyCancelCapture={() => {
                   setTriggerKeyRecording(false);
                   setFormCapturingSlot(null);
-                  if (_keyCaptureListener) {
-                    document.removeEventListener("keydown", _keyCaptureListener, true);
-                    _keyCaptureListener = null;
-                  }
+                  detachCapture();
                 }}
-                recordingModifierChips={() => modifierChips(recordingModifiers())}
+                recordingModifierChips={recordingChips}
                 submitLabel="Create Macro"
                 submitDisabled={() => !newMacroName().trim()}
                 onSubmit={handleCreateMacro}
@@ -1365,21 +1379,20 @@ function App() {
                       editTriggerKeyCode={editMacroTriggerKeyCode}
                       editTriggerKeyModifiers={editMacroTriggerModifiers}
                       editTriggerKeyRecording={() => triggerKeyRecording() && editFormCapturingSlot() === "trigger"}
+                      editTriggerCaptureError={captureError}
                       onEditTriggerKeyStartCapture={() => {
                         setEditFormCapturingSlot("trigger");
                         startCapture((nativeCode, mods) => {
                           setEditMacroTriggerKeyCode(nativeCode);
                           setEditMacroTriggerModifiers(mods);
                           setEditFormCapturingSlot(null);
-                        });
+                        }, { requireModifier: true });
                       }}
                       onEditTriggerKeyCancelCapture={() => {
+                        setCaptureError(null);
                         setTriggerKeyRecording(false);
                         setEditFormCapturingSlot(null);
-                        if (_keyCaptureListener) {
-                          document.removeEventListener("keydown", _keyCaptureListener, true);
-                          _keyCaptureListener = null;
-                        }
+                        detachCapture();
                       }}
                       editActionKeyCode={editMacroActionKeyCode}
                       editActionKeyRecording={() => triggerKeyRecording() && editFormCapturingSlot() === "action"}
@@ -1393,12 +1406,9 @@ function App() {
                       onEditActionKeyCancelCapture={() => {
                         setTriggerKeyRecording(false);
                         setEditFormCapturingSlot(null);
-                        if (_keyCaptureListener) {
-                          document.removeEventListener("keydown", _keyCaptureListener, true);
-                          _keyCaptureListener = null;
-                        }
+                        detachCapture();
                       }}
-                      recordingModifierChips={() => modifierChips(recordingModifiers())}
+                      recordingModifierChips={recordingChips}
                       editSubmitDisabled={() => !editMacroName().trim()}
                     />
                   );

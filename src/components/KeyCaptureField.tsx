@@ -43,6 +43,9 @@ interface KeyCaptureFieldProps {
   // MacroForm's field rows. Static per call site, not reactive — read
   // directly (not destructured) like every other prop.
   compact?: boolean;
+  // D-06: inline rejection message (e.g. "a modifier is required") rendered
+  // under the widget in BOTH layout branches. Trigger-key slot only.
+  captureError?: () => string | null;
 }
 
 const KeyCaptureField: Component<KeyCaptureFieldProps> = (props) => {
@@ -87,7 +90,12 @@ const KeyCaptureField: Component<KeyCaptureFieldProps> = (props) => {
               </span>
             </Show>
           </div>
-        </div>
+        <Show when={props.captureError?.()}>
+          <p class="text-[11px] text-red-500 mt-1 max-w-[16rem]" role="alert">
+            {props.captureError!()}
+          </p>
+        </Show>
+</div>
       }
     >
       <div class="flex flex-col">
@@ -127,7 +135,12 @@ const KeyCaptureField: Component<KeyCaptureFieldProps> = (props) => {
             </span>
           </span>
         </Show>
-      </div>
+        <Show when={props.captureError?.()}>
+          <p class="text-[11px] text-red-500 mt-1 max-w-[16rem]" role="alert">
+            {props.captureError!()}
+          </p>
+        </Show>
+</div>
     </Show>
   );
 };
