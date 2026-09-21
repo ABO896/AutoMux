@@ -1,6 +1,6 @@
 // Platform detection (synchronous, Tauri WebView safe).
 // Used to select the correct lookup table at module scope.
-const IS_MACOS = navigator.platform.toLowerCase().includes("mac");
+export const IS_MACOS = navigator.platform.toLowerCase().includes("mac");
 
 // ── macOS CGKeyCode lookup tables ───────────────────────────────
 // Maps KeyboardEvent.code (e.g. "KeyA", "Space") → CGKeyCode integer.
@@ -52,6 +52,20 @@ const DOM_KEYCODE_TO_CGKEYCODE: Record<string, number> = {
   Tab: 48,
   Backspace: 51,
   Escape: 53,
+  // Punctuation (values are the reverse of the CGKEYCODE_TO_NAME glyph rows below).
+  // IntlBackslash is deliberately omitted on macOS: its kVK_ISO_Section value is
+  // unverified (RESEARCH A7), so it is Windows-only until confirmed on hardware.
+  Minus: 27,
+  Equal: 24,
+  BracketLeft: 33,
+  BracketRight: 30,
+  Semicolon: 41,
+  Quote: 39,
+  Backslash: 42,
+  Comma: 43,
+  Period: 47,
+  Slash: 44,
+  Backquote: 50,
   // Arrow keys
   ArrowLeft: 123,
   ArrowRight: 124,
@@ -117,6 +131,10 @@ const DOM_KEYCODE_TO_VK: Record<string, number> = {
   Tab: 0x09,
   Backspace: 0x08,
   Escape: 0x1b,
+  // Punctuation (VK_OEM_* values)
+  Backquote: 0xc0, Minus: 0xbd, Equal: 0xbb, BracketLeft: 0xdb,
+  BracketRight: 0xdd, Semicolon: 0xba, Quote: 0xde, Backslash: 0xdc,
+  Comma: 0xbc, Period: 0xbe, Slash: 0xbf, IntlBackslash: 0xe2,
   // Arrow keys
   ArrowLeft: 0x25,
   ArrowUp: 0x26,
@@ -165,6 +183,8 @@ const VK_TO_NAME: Record<number, string> = {
   0x64: "Num 4", 0x65: "Num 5", 0x66: "Num 6", 0x67: "Num 7",
   0x68: "Num 8", 0x69: "Num 9",
   0x10: "Shift", 0x11: "Ctrl", 0x12: "Alt",
+  0xc0: "`", 0xbd: "-", 0xbb: "=", 0xdb: "[", 0xdd: "]", 0xba: ";",
+  0xde: "'", 0xdc: "\\", 0xbc: ",", 0xbe: ".", 0xbf: "/", 0xe2: "\\ (ISO)",
 };
 
 /**
@@ -193,4 +213,48 @@ export function domKeycodeToNative(code: string): number | null {
 export function resolveKeyName(nativeCode: number): string {
   const nameMap = IS_MACOS ? CGKEYCODE_TO_NAME : VK_TO_NAME;
   return nameMap[nativeCode] ?? `Key ${nativeCode}`;
+}
+
+
+// DOM e.code values that are modifiers. Capture classifies by this set rather
+// than by a table-lookup miss, so a modifier keypress can never commit (BIND-03).
+const MODIFIER_CODES = new Set<string>([
+  "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight",
+  "AltLeft", "AltRight", "MetaLeft", "MetaRight", "CapsLock", "Fn",
+]);
+
+export function isModifierCode(code: string): boolean {
+  return MODIFIER_CODES.has(code);
+}
+
+/**
+ * Format a (keycode, modifier-bits) pair in the platform's native convention
+ * (BIND-07). Bit values mirror computeModifiers in App.tsx and the pinned Rust
+ * constants.
+ *
+ * macOS: unseparated glyphs in Control, Option, Shift, Command order + key name.
+ * Windows: plus-joined words ("Ctrl + Shift + F5").
+ * A null keycode yields the modifier portion only (live echo).
+ */
+export function formatChord(nativeCode: number | null, mods: number): string {
+  const key = nativeCode !== null ? resolveKeyName(nativeCode) : "";
+  if (IS_MACOS) {
+    const order: Array<[number, string]> = [
+      [0x040000, "\u2303"],
+      [0x080000, "\u2325"],
+      [0x020000, "\u21e7"],
+      [0x100000, "\u2318"],
+    ];
+    const glyphs = order.filter(([bit]) => (mods & bit) === bit).map(([, g]) => g).join("");
+    return glyphs + key;
+  }
+  const order: Array<[number, string]> = [
+    [0x0002, "Ctrl"],
+    [0x0001, "Alt"],
+    [0x0004, "Shift"],
+    [0x0008, "Win"],
+  ];
+  const parts = order.filter(([bit]) => (mods & bit) === bit).map(([, w]) => w);
+  if (key) parts.push(key);
+  return parts.join(" + ");
 }
