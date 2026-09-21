@@ -107,6 +107,7 @@ const CGKEYCODE_TO_NAME: Record<number, string> = {
   115: "Home", 116: "Page Up", 117: "Fwd Delete", 118: "F4",
   119: "End", 120: "F2", 121: "Page Down", 122: "F1",
   123: "Left Arrow", 124: "Right Arrow", 125: "Down Arrow", 126: "Up Arrow",
+  // Modifier names are display-only (legacy profiles); absent from capture tables.
   55: "Cmd", 56: "Shift", 57: "Caps Lock", 58: "Option", 59: "Control",
   60: "Right Shift", 61: "Right Option", 62: "Right Control",
 };
@@ -153,12 +154,8 @@ const DOM_KEYCODE_TO_VK: Record<string, number> = {
   // Numpad
   Numpad0: 0x60, Numpad1: 0x61, Numpad2: 0x62, Numpad3: 0x63, Numpad4: 0x64,
   Numpad5: 0x65, Numpad6: 0x66, Numpad7: 0x67, Numpad8: 0x68, Numpad9: 0x69,
-  // Modifiers
-  ShiftLeft: 0x10, ShiftRight: 0x10,
-  ControlLeft: 0x11, ControlRight: 0x11,
-  AltLeft: 0x12, AltRight: 0x12,
-  CapsLock: 0x14,
-  MetaLeft: 0x5b, MetaRight: 0x5c,
+  // Modifiers are deliberately absent: a modifier must never be expressible as
+  // a trigger (BIND-03). Their display names live in VK_TO_NAME only.
 };
 
 // Maps Windows VK code integer → human-readable display name.
@@ -182,6 +179,7 @@ const VK_TO_NAME: Record<number, string> = {
   0x60: "Num 0", 0x61: "Num 1", 0x62: "Num 2", 0x63: "Num 3",
   0x64: "Num 4", 0x65: "Num 5", 0x66: "Num 6", 0x67: "Num 7",
   0x68: "Num 8", 0x69: "Num 9",
+  // Modifier names are display-only (legacy profiles); absent from capture tables.
   0x10: "Shift", 0x11: "Ctrl", 0x12: "Alt",
   0xc0: "`", 0xbd: "-", 0xbb: "=", 0xdb: "[", 0xdd: "]", 0xba: ";",
   0xde: "'", 0xdc: "\\", 0xbc: ",", 0xbe: ".", 0xbf: "/", 0xe2: "\\ (ISO)",
