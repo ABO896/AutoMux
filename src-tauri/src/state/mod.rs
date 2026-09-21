@@ -270,8 +270,17 @@ pub(crate) fn check_trigger_key_conflict(
         if other_id == &self_id {
             continue; // self — not a conflict
         }
-        if mac.trigger_key == Some(keycode) && mac.trigger_modifiers == modifiers {
-            return Some(*other_id);
+        // D-15: single normalizer shared with runtime dispatch (BIND-06).
+        if let Some(other_key) = mac.trigger_key {
+            if crate::hotkey::matches(
+                other_key,
+                mac.trigger_modifiers,
+                keycode,
+                modifiers,
+                crate::hotkey::NATIVE_MASK,
+            ) {
+                return Some(*other_id);
+            }
         }
     }
     None
@@ -1042,6 +1051,23 @@ mod tests {
             trigger_modifiers,
             trigger_mode: TriggerMode::Pulse,
         }
+    }
+
+    /// D-15: conflict check uses the shared normalizer.
+    #[test]
+    fn conflict_uses_normalizer() {
+        use crate::hotkey::NATIVE_MASK;
+        let mut state = AppState::default();
+        let a = Uuid::new_v4();
+        let b = Uuid::new_v4();
+        let ctrl: u64 = if cfg!(target_os = "macos") { 0x4_0000 } else { 0x2 };
+        let shift: u64 = if cfg!(target_os = "macos") { 0x2_0000 } else { 0x4 };
+        let junk: u64 = (!NATIVE_MASK) & 0x1_0010; // bits outside the mask
+        state.macros.insert(a, make_macro(a, "a", Some(3), ctrl | junk, ActionSequence::default()));
+        // Differs only in junk bits -> conflict.
+        assert_eq!(check_trigger_key_conflict(&state, b, 3, ctrl), Some(a));
+        // Ctrl+F vs Ctrl+Shift+F -> no conflict.
+        assert_eq!(check_trigger_key_conflict(&state, b, 3, ctrl | shift), None);
     }
 
     /// UX-11: Rebinding the same macro to the same key+mods must succeed.
