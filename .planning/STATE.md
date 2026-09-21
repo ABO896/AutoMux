@@ -5,17 +5,17 @@ milestone_name: Precision Binding & Targeting (Phases 11–13) — IN PROGRESS
 current_phase: 11
 current_phase_name: Precision Trigger Binding & Safe Migration
 status: executing
-stopped_at: Completed 11-01-PLAN.md
-last_updated: "2026-09-21T15:47:40.204Z"
+stopped_at: Completed 11-02-PLAN.md
+last_updated: "2026-09-21T15:50:34.634Z"
 last_activity: 2026-09-21
 last_activity_desc: Phase 11 execution started
-state_head: 0c25ccec9ae8409c11a268c67ee5f01f5c452598
+state_head: 6d8365ac044db39dc8d6628d7de8a7502ec126ef
 progress:
   total_phases: 3
   completed_phases: 10
   total_plans: 9
-  completed_plans: 1
-  percent: 11
+  completed_plans: 2
+  percent: 22
 ---
 
 # Project State
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-08-06 — milestone v2.1 started)
 ## Current Position
 
 Phase: 11 (Precision Trigger Binding & Safe Migration) — EXECUTING
-Plan: 2 of 9
+Plan: 3 of 9
 Status: Ready to execute
 Last activity: 2026-09-21 — Phase 11 execution started
 
@@ -111,8 +111,8 @@ Not deferred (resolved during this close-out): the `knowledge-base.md` debug-ses
 
 **Resume file:** None
 
-Last session: 2026-09-21T15:47:40.192Z
-Stopped at: Completed 11-01-PLAN.md
+Last session: 2026-09-21T15:50:34.622Z
+Stopped at: Completed 11-02-PLAN.md
 Next: Roadmap is awaiting user approval. Once approved, start with `/gsd-plan-phase 11` (highest-risk, sequenced first — touches the shared HOTKEY_BINDINGS matching semantic that both conflict detection and runtime dispatch depend on). Phase 12 can be planned/executed in parallel with Phase 11 if desired (fully independent subsystem). Phase 13 should follow Phase 12.
 
 ### Quick Tasks Completed
@@ -161,6 +161,7 @@ Next: Roadmap is awaiting user approval. Once approved, start with `/gsd-plan-ph
 | Phase 10 P05 | 16min | 2 tasks | 2 files |
 | Phase 10 P06 | ~10min | 1 tasks | 2 files |
 | Phase 11 P01 | 15 min | 3 tasks | 3 files |
+| Phase 11 P02 | 15 min | 3 tasks | 5 files |
 
 ## Decisions
 
@@ -219,6 +220,7 @@ Plan 07-01 example comment contained 'updater' and matched 'sig.*upload', both o
 - [Phase ?]: [Phase 10 Plan 6]: requirements-completed left empty in 10-06-SUMMARY.md — Task 2 (human UI-SPEC checklist walk) gates UI-01/UI-02/UI-03/UI-04/UX-10 completion; marking them complete before the checkpoint is approved would misrepresent phase progress.
 
 - [Phase ?]: [2026-08-04] Phase 10 glass-blur descope: root-caused to Tauri's embedded WKWebView not compositing `backdrop-filter` despite computing it correctly (confirmed via getComputedStyle() run directly in the live app's own DevTools — not a proxy — across three debug rounds, two independent fix attempts). Reliable fix (native `window-vibrancy` crate) would need a new dependency + `transparent:true` + macOS/Windows-specific code; user decided aesthetics are secondary to AutoMux's core reliability purpose and declined to pursue it. `src/App.css` simplified to remove the now-dead backdrop-filter/gradient CSS; checklist item 4 waived (not failed) in 10-VERIFICATION.md; UI-01/UI-03 requirements annotated accordingly in REQUIREMENTS.md.
+- [Phase 11]: 11-02: startCapture requireModifier option so only trigger slots reject bare keys; IntlBackslash Windows-only
 
 ### Blockers
 

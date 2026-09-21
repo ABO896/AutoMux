@@ -66,12 +66,12 @@ Full phase details: `.planning/milestones/v2.0-ROADMAP.md`
   4. When a bound trigger fires, the triggering keystroke is suppressed and does not reach the focused app — except the emergency stop always fires and is never suppressed, and a keystroke is never suppressed when its bound macro did not actually fire.
   5. Opening AutoMux with a pre-v2.1 profile preserves every bare-key macro, disables it, and visibly flags it as needing a new trigger (never deleted, never auto-assigned a modifier, never left able to fire); the user can rebind it through the existing key-capture widget to clear the flag; and reloading or re-running migration on the same profile twice produces an identical result, with the profile on disk untouched by a failed load.
 
-**Plans**: 1/9 plans executed across 5 waves
+**Plans**: 2/9 plans executed across 5 waves
 Plans:
 **Wave 1**
 
 - [x] 11-01-PLAN.md — Shared `hotkey` module: chord normalizer, exact matcher, trigger validator, swallow decision (wave 1)
-- [ ] 11-02-PLAN.md — Frontend capture: punctuation tables, modifier classification, native-convention chord display (wave 1)
+- [x] 11-02-PLAN.md — Frontend capture: punctuation tables, modifier classification, native-convention chord display (wave 1)
 
 **Wave 2** *(blocked on Wave 1 completion)*
 
@@ -138,7 +138,7 @@ Plans:
 | 8. Hotkey Reliability & Conflict Safety | v2.0 | 6/6 | Complete | 2026-08-04 |
 | 9. Parallel Macro Execution | v2.0 | 11/11 | Complete | 2026-08-04 |
 | 10. UI Redesign & Macro Management | v2.0 | 6/6 | Complete | 2026-08-04 |
-| 11. Precision Trigger Binding & Safe Migration | v2.1 | 1/9 | In Progress|  |
+| 11. Precision Trigger Binding & Safe Migration | v2.1 | 2/9 | In Progress|  |
 | 12. Process Picker Correctness | v2.1 | 0/TBD | Not started | - |
 | 13. Settings, Self-Exclusion & App Behavior | v2.1 | 0/TBD | Not started | - |
 
