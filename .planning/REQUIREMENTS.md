@@ -29,8 +29,8 @@
 
 - [ ] **MIGR-01**: A saved macro whose trigger is a bare key is preserved on load, disabled, and visibly flagged as needing a new trigger — never deleted, never auto-assigned a modifier, never silently left able to fire
 - [ ] **MIGR-02**: User can rebind a flagged macro through the existing key-capture widget and clear the flag
-- [ ] **MIGR-03**: Profile data carries an explicit schema version, and migration is total and panic-free — a profile that fails to load or migrate leaves existing macros and the saved profile on disk untouched
-- [ ] **MIGR-04**: Running migration twice produces the same result as running it once
+- [x] **MIGR-03**: Profile data carries an explicit schema version, and migration is total and panic-free — a profile that fails to load or migrate leaves existing macros and the saved profile on disk untouched
+- [x] **MIGR-04**: Running migration twice produces the same result as running it once
 
 ### Process Picker (PICK)
 
@@ -118,8 +118,8 @@ Which phases cover which requirements. Filled during roadmap creation.
 | BIND-11 | Phase 11 | Complete |
 | MIGR-01 | Phase 11 | Pending |
 | MIGR-02 | Phase 11 | Pending |
-| MIGR-03 | Phase 11 | Pending |
-| MIGR-04 | Phase 11 | Pending |
+| MIGR-03 | Phase 11 | Complete |
+| MIGR-04 | Phase 11 | Complete |
 | PICK-01 | Phase 12 | Pending |
 | PICK-02 | Phase 12 | Pending |
 | PICK-03 | Phase 12 | Pending |
