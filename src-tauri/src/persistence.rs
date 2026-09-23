@@ -102,6 +102,38 @@ impl ProfileManager {
         self.profiles_dir.join(format!("{}.json", safe_name))
     }
 
+    /// Whether a profile file exists on disk for `name`. Used by the
+    /// `Intent::LoadProfile` handler (Task 3) to decide whether a failed
+    /// load should arm the auto-save guard — only an EXISTING-but-unreadable
+    /// file arms it; a genuine first run (no file at all) must not be
+    /// permanently blocked.
+    pub fn profile_exists(&self, name: &str) -> bool {
+        self.profile_path(name).exists()
+    }
+
+    /// Sibling backup path for a profile's pre-v2.1 file, derived from the
+    /// profile's own path with a suffix naming the pre-migration milestone.
+    fn pre_migration_backup_path(profile_path: &std::path::Path) -> PathBuf {
+        let mut backup = profile_path.as_os_str().to_owned();
+        backup.push(".pre-v2.1.bak");
+        PathBuf::from(backup)
+    }
+
+    /// One-time pre-migration backup (A-05, Task 3). Copies the pre-existing
+    /// bytes at `path` to a sibling `.pre-v2.1.bak` path, skipping the write
+    /// if that path already exists so a second load cannot clobber the
+    /// original backup. Best-effort: a copy failure is discarded, never
+    /// propagated — a backup that fails is worse than no backup only if it
+    /// also loses the profile, and it never does (this runs on the raw bytes
+    /// already read from disk, not on migrated state).
+    async fn backup_pre_migration(path: &std::path::Path) {
+        let backup_path = Self::pre_migration_backup_path(path);
+        if backup_path.exists() {
+            return;
+        }
+        let _ = tokio::fs::copy(path, &backup_path).await;
+    }
+
     /// Save a profile to disk.
     pub async fn save_profile(&self, profile: &ProfileData) -> Result<(), String> {
         let path = self.profile_path(&profile.name);
@@ -146,6 +178,15 @@ impl ProfileManager {
                  supports up to {}). Update the app to load it.",
                 name, profile.schema_version, crate::hotkey::CURRENT_SCHEMA_VERSION
             ));
+        }
+
+        // One-time pre-migration backup (A-05): copy the pre-existing bytes
+        // aside before the first migrating save touches this file. This is a
+        // copy of the bytes just read, not a write of migrated state, so
+        // MIGR-03's "failed load leaves the saved profile untouched" is
+        // unaffected. Best-effort — a backup failure never fails the load.
+        if profile.schema_version < crate::hotkey::CURRENT_SCHEMA_VERSION {
+            Self::backup_pre_migration(&path).await;
         }
 
         // Migrate in memory only — no disk write here, so a failed or refused
@@ -502,6 +543,99 @@ mod tests {
 
         let result = mgr.load_profile("default").await;
         assert!(result.is_ok(), "unknown fields must not fail deserialize");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Task 3 / A-05: a below-current schema_version profile triggers exactly
+    /// one pre-migration backup, and a second load leaves it intact rather
+    /// than overwriting it with (now-migrated) content.
+    #[tokio::test]
+    async fn below_current_schema_triggers_one_time_backup() {
+        let dir = std::env::temp_dir().join(format!("automux_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mgr = ProfileManager {
+            profiles_dir: dir.clone(),
+        };
+
+        // schema_version absent → reads as 0, below current.
+        let original = r#"{"name":"default","macros":{},"engine_active":true}"#;
+        std::fs::write(dir.join("default.json"), original).unwrap();
+
+        let result = mgr.load_profile("default").await;
+        assert!(result.is_ok());
+
+        let backup_path = dir.join("default.json.pre-v2.1.bak");
+        assert!(backup_path.exists(), "expected a pre-migration backup file");
+        let backup_contents = std::fs::read_to_string(&backup_path).unwrap();
+        assert_eq!(
+            backup_contents, original,
+            "backup must be a copy of the pre-migration bytes"
+        );
+
+        // Tamper with the backup to prove a second load does not overwrite it.
+        std::fs::write(&backup_path, "TAMPERED").unwrap();
+        let result2 = mgr.load_profile("default").await;
+        assert!(result2.is_ok());
+        let backup_after_second_load = std::fs::read_to_string(&backup_path).unwrap();
+        assert_eq!(
+            backup_after_second_load, "TAMPERED",
+            "a second load must not clobber an existing backup"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Task 3: a current-version profile triggers no backup write.
+    #[tokio::test]
+    async fn current_schema_triggers_no_backup() {
+        let dir = std::env::temp_dir().join(format!("automux_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mgr = ProfileManager {
+            profiles_dir: dir.clone(),
+        };
+
+        let json = format!(
+            r#"{{"name":"default","macros":{{}},"engine_active":true,"schema_version":{}}}"#,
+            crate::hotkey::CURRENT_SCHEMA_VERSION
+        );
+        std::fs::write(dir.join("default.json"), &json).unwrap();
+
+        let result = mgr.load_profile("default").await;
+        assert!(result.is_ok());
+
+        assert!(
+            !dir.join("default.json.pre-v2.1.bak").exists(),
+            "an already-current-version profile must not trigger a backup"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Task 3: a backup write failure is best-effort and must not turn a
+    /// successful load into an error. Forced by pre-creating a directory at
+    /// the backup path, so `tokio::fs::copy` fails to write there.
+    #[tokio::test]
+    async fn backup_write_failure_does_not_fail_load() {
+        let dir = std::env::temp_dir().join(format!("automux_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mgr = ProfileManager {
+            profiles_dir: dir.clone(),
+        };
+
+        let original = r#"{"name":"default","macros":{},"engine_active":true}"#;
+        std::fs::write(dir.join("default.json"), original).unwrap();
+        // Occupy the backup path with a directory so the copy fails.
+        std::fs::create_dir_all(dir.join("default.json.pre-v2.1.bak")).unwrap();
+
+        let result = mgr.load_profile("default").await;
+        assert!(
+            result.is_ok(),
+            "a backup failure must not fail an otherwise-successful load"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

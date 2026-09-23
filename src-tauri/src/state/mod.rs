@@ -140,6 +140,14 @@ pub struct AppState {
     /// event; not persisted in profile JSON (#[serde(default)]).
     #[serde(default)]
     pub conflicts: Vec<InputConflict>,
+    /// F8 / Task 3: armed when a startup (or any) load of an EXISTING
+    /// profile file fails to parse. While armed, `auto_save_default` refuses
+    /// to write, so the next state mutation cannot overwrite the unreadable
+    /// file with an empty state. Cleared on a subsequent successful load.
+    /// Never armed for a missing file — a genuine first run must not be
+    /// permanently blocked. Not serialized — internal StateActor flag only.
+    #[serde(skip)]
+    pub auto_save_blocked: bool,
 }
 
 impl Default for AppState {
@@ -151,6 +159,7 @@ impl Default for AppState {
             engine_active: true,
             loading_profile: false,
             conflicts: Vec::new(),
+            auto_save_blocked: false,
         }
     }
 }
@@ -904,6 +913,9 @@ impl StateActor {
                         self.recompute_conflicts();
                         // 4. Clear flag, then write once (D-06) — only on success.
                         self.state.loading_profile = false;
+                        // F8 / Task 3: a successful load clears the guard — the
+                        // file just proved readable, so auto-save is safe again.
+                        self.state.auto_save_blocked = false;
                         self.auto_save_default().await;
                         let _ = reply.send(Ok(profile));
                     }
@@ -917,6 +929,13 @@ impl StateActor {
                         // exactly the bug that wiped default.json on failure.
                         self.reevaluate_all_macros().await;
                         self.state.loading_profile = false;
+                        // F8 / Task 3: arm the auto-save guard ONLY when the
+                        // failed load's file actually exists on disk — a
+                        // genuine first run (no file yet) must not be
+                        // permanently blocked from ever auto-saving.
+                        if self.profile_mgr.profile_exists(&name) {
+                            self.state.auto_save_blocked = true;
+                        }
                         use tauri::Emitter;
                         let _ = self.app_handle.emit("auto-save-error", e.to_string());
                         let _ = reply.send(Err(e));
@@ -1002,6 +1021,15 @@ impl StateActor {
         if self.state.loading_profile {
             return;
         }
+        // F8 / Task 3: a startup parse failure on an EXISTING file must not
+        // be papered over by the next mutation auto-saving an empty (or
+        // partial) state over the unreadable file. See the arm/clear sites
+        // in the LoadProfile handler.
+        if self.state.auto_save_blocked {
+            #[cfg(debug_assertions)]
+            eprintln!("[Persistence] auto-save blocked — a prior load of an existing profile failed to parse");
+            return;
+        }
         let profile = ProfileData {
             name: "default".to_string(),
             macros: self.state.macros.clone(),
@@ -1059,6 +1087,27 @@ mod tests {
             trigger_mode: TriggerMode::Pulse,
             legacy_trigger_key: None,
         }
+    }
+
+    /// Task 3 / F8: `auto_save_blocked` defaults to false (a fresh state is
+    /// never pre-blocked), lives on `AppState` next to `loading_profile`,
+    /// and is serde-skipped — a StateActor-internal flag, never sent to the
+    /// frontend nor persisted in profile JSON.
+    #[test]
+    fn auto_save_blocked_defaults_false_and_is_not_serialized() {
+        let state = AppState::default();
+        assert!(!state.auto_save_blocked);
+        assert!(!state.loading_profile);
+
+        let json = serde_json::to_string(&state).unwrap();
+        assert!(
+            !json.contains("auto_save_blocked"),
+            "auto_save_blocked must be serde-skipped: {json}"
+        );
+        assert!(
+            !json.contains("loading_profile"),
+            "sanity: loading_profile (the existing serde-skipped flag) must also be absent"
+        );
     }
 
     /// D-15: conflict check uses the shared normalizer.
