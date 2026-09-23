@@ -92,6 +92,17 @@ export function formatStep(step: ActionStep): string {
   return "?";
 }
 
+// MIGR-01/D-02: Oxford-comma name list for the migration notice, mirroring
+// the C-2 conflict region's formatConflictList convention (App.tsx render
+// body) — "A" / "A" and "B" / "A", "B", and "C".
+function formatMigrationNames(names: string[]): string {
+  if (names.length === 0) return "";
+  if (names.length === 1) return `"${names[0]}"`;
+  if (names.length === 2) return `"${names[0]}" and "${names[1]}"`;
+  const allButLast = names.slice(0, -1).map((n) => `"${n}"`).join(", ");
+  return `${allButLast}, and "${names[names.length - 1]}"`;
+}
+
 export type RunningState = "firing" | "held" | "combined" | "waiting" | "disabled";
 
 /**
@@ -306,6 +317,12 @@ function App() {
   // localStorage.automux.hotkey_global_notice_dismissed !== "1" inside
   // the initial-fetch createEffect (next to setAppVersion).
   const [showGlobalNotice, setShowGlobalNotice] = createSignal<boolean>(false);
+  // MIGR-01/D-02: one-time post-upgrade migration notice, same pattern as
+  // showGlobalNotice above but a DISTINCT localStorage key
+  // (automux.migration_notice_dismissed) so dismissing one notice does not
+  // dismiss the other. Unlike the C-1 conflict toast, this never
+  // auto-dismisses on a timer — see the render site for why.
+  const [showMigrationNotice, setShowMigrationNotice] = createSignal<boolean>(false);
 
   // ── Process Picker State ──
   const [apps, setApps] = createSignal<RunningApp[]>([]);
@@ -378,6 +395,14 @@ function App() {
         // false-negative never-show).
         setShowGlobalNotice(
           localStorage.getItem("automux.hotkey_global_notice_dismissed") !== "1"
+        );
+        // MIGR-01/D-02: same one-time-banner pattern as showGlobalNotice
+        // above, gated on its OWN distinct key plus a second condition — a
+        // user who already rebound everything, or never had a pre-v2.1
+        // profile, must not see a notice about macros that do not exist.
+        setShowMigrationNotice(
+          localStorage.getItem("automux.migration_notice_dismissed") !== "1" &&
+            Object.values(stateData.macros).some((m) => m.legacy_trigger_key !== null)
         );
       } catch (e) {
         if (cancelled) return;
@@ -922,6 +947,12 @@ function App() {
     return Object.values(s.macros);
   };
 
+  // MIGR-01/D-02: plain function over state().macros (no createMemo, per
+  // CONVENTIONS.md), filtering on the exact same legacy_trigger_key !== null
+  // predicate the badge in MacroCard.tsx uses — the identical test is what
+  // keeps the notice's count/names and the visible badges from disagreeing.
+  const flaggedMacros = () => macroList().filter((m) => m.legacy_trigger_key !== null);
+
   const engineActive = () => state()?.engine_active ?? false;
 
   // ── Render ────────────────────────────────────────────────────
@@ -1145,6 +1176,33 @@ function App() {
                 onClick={() => {
                   localStorage.setItem("automux.hotkey_global_notice_dismissed", "1");
                   setShowGlobalNotice(false);
+                }}
+                class="text-[11px] text-text-muted hover:text-text-main transition-colors duration-200 cursor-pointer"
+              >
+                Got it
+              </button>
+            </div>
+          </Show>
+
+          {/* ── Migration Notice (MIGR-01, D-02) ── */}
+          <Show when={showMigrationNotice()}>
+            <div
+              id="migration-notice"
+              class="bg-warning/10 border border-warning/20 rounded-lg p-3 flex items-center gap-3"
+            >
+              <span class="text-warning text-base">⚠</span>
+              <div class="flex-1">
+                <p class="text-xs font-medium text-warning">
+                  {flaggedMacros().length} macro{flaggedMacros().length === 1 ? "" : "s"} disabled by this update
+                </p>
+                <p class="text-[11px] text-text-dim">
+                  {formatMigrationNames(flaggedMacros().map((m) => m.name))} used a key with no modifier, which is no longer allowed. Rebind {flaggedMacros().length === 1 ? "it" : "each"} with Ctrl, Alt, Shift, or {IS_MACOS ? "Cmd" : "Win"} to re-enable.
+                </p>
+              </div>
+              <button
+                onClick={() => {
+                  localStorage.setItem("automux.migration_notice_dismissed", "1");
+                  setShowMigrationNotice(false);
                 }}
                 class="text-[11px] text-text-muted hover:text-text-main transition-colors duration-200 cursor-pointer"
               >
