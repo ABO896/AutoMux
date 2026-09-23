@@ -28,6 +28,12 @@ export interface MacroConfig {
   // in this file for the exact mapping. Mirrors Rust MacroConfig.trigger_modifiers.
   trigger_modifiers: number;
   trigger_mode: TriggerMode;
+  // MIGR-01/D-04: mirrors Rust MacroConfig.legacy_trigger_key. Non-null means
+  // this macro was migrated from a pre-v2.1 bare-key trigger (no modifier);
+  // migration clears trigger_key so the macro cannot fire from any hotkey
+  // binding until rebound (plan 11-03) — this field retains the original
+  // bare keycode purely so the UI can name it (D-04's "Was: F6" example).
+  legacy_trigger_key: number | null;
 }
 
 type ActionStep =
@@ -325,6 +331,12 @@ function App() {
   // form's two capture slots is the one currently recording.
   const [editFormCapturingSlot, setEditFormCapturingSlot] = createSignal<"trigger" | "action" | null>(null);
 
+  // MIGR-02 (D-01): which flagged card's inline rebind widget is currently
+  // capturing — same mutual-exclusion role as formCapturingSlot /
+  // editFormCapturingSlot, since triggerKeyRecording / _keyCaptureListener
+  // are shared/global (only one capture may record at a time, T-03-08).
+  const [flaggedRebindMacroId, setFlaggedRebindMacroId] = createSignal<string | null>(null);
+
   // D-14 (UX-08): inline in-card delete confirmation state, replacing the
   // old native-dialog confirm. App-owned alongside editingCardId
   // (RESEARCH.md Pattern 1) — only one card is ever in edit OR
@@ -533,6 +545,8 @@ function App() {
       trigger_key: triggerKey,
       trigger_modifiers: values.triggerModifiers,
       trigger_mode: values.triggerMode,
+      // MIGR-01: a newly created macro is never legacy.
+      legacy_trigger_key: null,
     };
 
     try {
@@ -674,6 +688,37 @@ function App() {
       const keyLabel = values.triggerKey !== null ? resolveKeyName(values.triggerKey) : "Key";
       showConflictError(keyLabel, macroName);
       console.error("Failed to update macro:", e);
+    }
+  }
+
+  // MIGR-02 (D-01): commits a captured trigger for a flagged card directly,
+  // through the same atomic `update_macro` call `handleSaveMacro` uses, with
+  // every OTHER field taken verbatim from the macro's current backend state
+  // so nothing but the trigger changes. Never touches `enabled` (D-03) — the
+  // macro stays off until the user explicitly flips the toggle. The badge
+  // disappears only via the next `state-changed` broadcast once the backend
+  // clears `legacy_trigger_key` in its shared write path (plan 11-05); this
+  // handler never mutates a local copy of the macro, so a rejected rebind
+  // leaves the card exactly as flagged as before.
+  async function handleFlaggedRebind(macro: MacroConfig, nativeCode: number, mods: number) {
+    try {
+      await invoke("update_macro", {
+        id: macro.id,
+        name: macro.name,
+        sequence: macro.sequence,
+        trigger_mode: macro.trigger_mode,
+        target_app: macro.target_app,
+        trigger_key: nativeCode,
+        trigger_modifiers: mods,
+      });
+      setFlaggedRebindMacroId(null);
+    } catch (e) {
+      const msg = String(e);
+      const macroMatch = msg.match(/is already assigned to "([^"]+)"/);
+      const macroName = macroMatch ? macroMatch[1] : "another macro";
+      const keyLabel = resolveKeyName(nativeCode);
+      showConflictError(keyLabel, macroName);
+      console.error("Failed to rebind flagged macro:", e);
     }
   }
 
@@ -1410,6 +1455,28 @@ function App() {
                       }}
                       recordingModifierChips={recordingChips}
                       editSubmitDisabled={() => !editMacroName().trim()}
+                      flaggedRebindRecording={() => triggerKeyRecording() && flaggedRebindMacroId() === macro.id}
+                      flaggedRebindCaptureError={captureError}
+                      onFlaggedRebindStartCapture={() => {
+                        // Mutual exclusion (T-03-08): cancel any in-progress
+                        // full edit or new-macro capture before starting this
+                        // card's inline rebind capture.
+                        if (editingCardId() !== null) {
+                          handleCancelEditMacro();
+                        }
+                        setFormCapturingSlot(null);
+                        setEditFormCapturingSlot(null);
+                        setFlaggedRebindMacroId(macro.id);
+                        startCapture((nativeCode, mods) => {
+                          handleFlaggedRebind(macro, nativeCode, mods);
+                        }, { requireModifier: true });
+                      }}
+                      onFlaggedRebindCancelCapture={() => {
+                        setCaptureError(null);
+                        setTriggerKeyRecording(false);
+                        setFlaggedRebindMacroId(null);
+                        detachCapture();
+                      }}
                     />
                   );
                 }}

@@ -1,7 +1,8 @@
 import type { Component } from "solid-js";
 import { Show, For } from "solid-js";
 import MacroForm, { type MacroFormSubmitValues } from "./MacroForm";
-import { formatChord } from "../keymap";
+import KeyCaptureField from "./KeyCaptureField";
+import { formatChord, resolveKeyName } from "../keymap";
 import { formatStep, type MacroConfig, type RunningState, type TriggerMode, type RunningApp } from "../App";
 
 // D-13/D-14 (UX-09/UX-08): one macro card — normal display, full inline
@@ -55,6 +56,16 @@ interface MacroCardProps {
   onEditActionKeyCancelCapture: () => void;
   recordingModifierChips: () => string[];
   editSubmitDisabled: () => boolean;
+
+  // MIGR-01/D-01: inline rebind widget for a flagged (bare-key-migrated)
+  // card's trigger slot — offered directly on the card, not gated behind the
+  // full edit form. App() owns the underlying capture signals (shared
+  // triggerKeyRecording/_keyCaptureListener, T-03-08), mirroring the
+  // edit-form capture props above.
+  flaggedRebindRecording: () => boolean;
+  flaggedRebindCaptureError: () => string | null;
+  onFlaggedRebindStartCapture: () => void;
+  onFlaggedRebindCancelCapture: () => void;
 }
 
 // Plain function per CONVENTIONS.md (no createMemo) — mirrors the dot-color
@@ -75,8 +86,17 @@ function runningStateDotClass(runningState: RunningState): string {
 }
 
 const MacroCard: Component<MacroCardProps> = (props) => {
+  // MIGR-01/D-01: plain function per CONVENTIONS.md (no createMemo) —
+  // migration (plan 11-03) clears trigger_key on a bare-key macro, so
+  // legacy_trigger_key.is_some() is the single source of truth for "needs
+  // rebind"; the notice in App.tsx tests the identical field so the two can
+  // never disagree.
+  const isFlagged = () => props.macro.legacy_trigger_key !== null;
+  const legacyKeyLabel = () =>
+    props.macro.legacy_trigger_key !== null ? resolveKeyName(props.macro.legacy_trigger_key) : "";
+
   return (
-    <div class="glass-card p-4">
+    <div class={`glass-card p-4 ${isFlagged() ? "opacity-60" : ""}`}>
       <Show
         when={!props.isConfirmingDelete()}
         fallback={
@@ -213,9 +233,32 @@ const MacroCard: Component<MacroCardProps> = (props) => {
                 </span>
               </div>
               <div class="flex items-center gap-1 shrink-0">
-                <span class="font-mono">
-                  {props.macro.trigger_key !== null ? formatChord(props.macro.trigger_key, props.macro.trigger_modifiers) : "Set key…"}
-                </span>
+                <Show
+                  when={isFlagged()}
+                  fallback={
+                    <span class="font-mono">
+                      {props.macro.trigger_key !== null ? formatChord(props.macro.trigger_key, props.macro.trigger_modifiers) : "Set key…"}
+                    </span>
+                  }
+                >
+                  {/* D-01/D-04: badge names the old key; the widget next to
+                      it is the existing KeyCaptureField, reused (not a new
+                      UI surface) so MIGR-02's rebind path is offered right
+                      here on the card. */}
+                  <span class="text-[10px] font-semibold bg-warning/10 text-warning border border-warning/20 rounded-full px-2 py-0.5">
+                    Was: {legacyKeyLabel()}, needs a modifier
+                  </span>
+                  <KeyCaptureField
+                    label={() => "Set new key…"}
+                    hasValue={() => false}
+                    recording={props.flaggedRebindRecording}
+                    recordingModifierChips={props.recordingModifierChips}
+                    onStartCapture={props.onFlaggedRebindStartCapture}
+                    onCancelRecording={props.onFlaggedRebindCancelCapture}
+                    captureError={props.flaggedRebindCaptureError}
+                    compact
+                  />
+                </Show>
                 <span class="text-text-muted">({props.macro.trigger_mode})</span>
                 <span>↗ Global</span>
               </div>
