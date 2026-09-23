@@ -188,9 +188,148 @@ impl SwallowedKeys {
     }
 }
 
+// ── Profile migration (MIGR-01, MIGR-03, MIGR-04) ─────────────────────────
+
+/// Current profile schema version. 0 = pre-v2.1 (bare-key triggers allowed);
+/// 1 = mandatory-modifier triggers.
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+/// Migrate a profile to the current schema, in place.
+///
+/// A macro with a trigger key whose modifiers normalize to zero (bare key) is
+/// never deleted and never auto-assigned a modifier: the keycode moves to
+/// `legacy_trigger_key`, `trigger_key` is cleared (so no hotkey binding can be
+/// built — clearing, not merely disabling, is what makes it structurally
+/// unable to fire), and the macro is disabled.
+///
+/// @safety-officer: total and idempotent — no unwrap, no indexing, no
+/// panicking arithmetic. Running it twice yields an identical profile.
+pub fn migrate_profile(profile: &mut crate::persistence::ProfileData) {
+    for m in profile.macros.values_mut() {
+        if let Some(key) = m.trigger_key {
+            if normalize(m.trigger_modifiers, NATIVE_MASK) == 0 {
+                m.legacy_trigger_key = Some(key);
+                m.trigger_key = None;
+                m.trigger_modifiers = 0;
+                m.enabled = false;
+            }
+        }
+    }
+    if profile.schema_version < CURRENT_SCHEMA_VERSION {
+        profile.schema_version = CURRENT_SCHEMA_VERSION;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::persistence::ProfileData;
+    use crate::state::{MacroConfig, TriggerMode};
+    use uuid::Uuid;
+
+    fn mk_macro(key: Option<u16>, mods: u64, enabled: bool) -> MacroConfig {
+        let id = Uuid::new_v4();
+        MacroConfig {
+            id,
+            name: "m".to_string(),
+            interval_ms: 100,
+            enabled,
+            target_app: None,
+            sequence: Default::default(),
+            trigger_key: key,
+            trigger_modifiers: mods,
+            trigger_mode: TriggerMode::Pulse,
+            legacy_trigger_key: None,
+        }
+    }
+
+    fn profile_with(m: MacroConfig, version: u32) -> (Uuid, ProfileData) {
+        let id = m.id;
+        let mut p = ProfileData::default();
+        p.schema_version = version;
+        p.macros.insert(id, m);
+        (id, p)
+    }
+
+    #[test]
+    fn migrate_bare_key_is_preserved_flagged_and_unbindable() {
+        let (id, mut p) = profile_with(mk_macro(Some(3), 0, true), 0);
+        migrate_profile(&mut p);
+        let m = &p.macros[&id];
+        assert_eq!(m.trigger_key, None);
+        assert_eq!(m.legacy_trigger_key, Some(3));
+        assert_eq!(m.trigger_modifiers, 0);
+        assert!(!m.enabled);
+        assert_eq!(p.schema_version, CURRENT_SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn migrate_leaves_modified_trigger_untouched() {
+        let mods = NATIVE_MASK & NATIVE_MASK.wrapping_neg(); // lowest mask bit
+        let (id, mut p) = profile_with(mk_macro(Some(3), mods, true), 0);
+        migrate_profile(&mut p);
+        let m = &p.macros[&id];
+        assert_eq!(m.trigger_key, Some(3));
+        assert_eq!(m.trigger_modifiers, mods);
+        assert_eq!(m.legacy_trigger_key, None);
+        assert!(m.enabled);
+    }
+
+    #[test]
+    fn migrate_leaves_no_trigger_untouched() {
+        let (id, mut p) = profile_with(mk_macro(None, 0, true), 0);
+        migrate_profile(&mut p);
+        let m = &p.macros[&id];
+        assert_eq!(m.legacy_trigger_key, None);
+        assert!(m.enabled);
+    }
+
+    #[test]
+    fn migrate_junk_only_modifiers_treated_as_bare() {
+        // CapsLock-like junk bit outside the native mask.
+        let junk = if NATIVE_MASK == MAC_MASK { 0x1_0000 } else { 0x10 };
+        let (id, mut p) = profile_with(mk_macro(Some(7), junk, true), 0);
+        migrate_profile(&mut p);
+        let m = &p.macros[&id];
+        assert_eq!(m.trigger_key, None);
+        assert_eq!(m.legacy_trigger_key, Some(7));
+        assert!(!m.enabled);
+    }
+
+    #[test]
+    fn migrate_is_idempotent() {
+        let (_, mut p) = profile_with(mk_macro(Some(3), 0, true), 0);
+        migrate_profile(&mut p);
+        let once = serde_json::to_string(&p).unwrap();
+        migrate_profile(&mut p);
+        let twice = serde_json::to_string(&p).unwrap();
+        assert_eq!(once, twice);
+    }
+
+    #[test]
+    fn migrate_legacy_fixture_deserializes_and_migrates() {
+        let json = r#"{
+            "name": "Default",
+            "macros": {
+                "11111111-1111-1111-1111-111111111111": {
+                    "id": "11111111-1111-1111-1111-111111111111",
+                    "name": "Old",
+                    "interval_ms": 100,
+                    "enabled": true,
+                    "target_app": null,
+                    "trigger_key": 40
+                }
+            }
+        }"#;
+        let mut p: ProfileData = serde_json::from_str(json).unwrap();
+        assert_eq!(p.schema_version, 0);
+        migrate_profile(&mut p);
+        let m = p.macros.values().next().unwrap();
+        assert_eq!(m.legacy_trigger_key, Some(40));
+        assert_eq!(m.trigger_key, None);
+        assert!(!m.enabled);
+        assert_eq!(p.schema_version, CURRENT_SCHEMA_VERSION);
+    }
 
     const MASKS: [u64; 2] = [MAC_MASK, WIN_MASK];
 

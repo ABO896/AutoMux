@@ -369,6 +369,7 @@ pub async fn save_profile(
         name: safe_name,
         macros: app_state.macros,
         engine_active: app_state.engine_active,
+        schema_version: crate::hotkey::CURRENT_SCHEMA_VERSION,
     };
 
     profile_mgr.save_profile(&profile).await

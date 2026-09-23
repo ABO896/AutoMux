@@ -480,6 +480,7 @@ mod tests {
             trigger_key: None,
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Pulse,
+            legacy_trigger_key: None,
             sequence: ActionSequence {
                 steps: vec![
                     ActionStep::SustainedHold {
@@ -579,6 +580,7 @@ mod tests {
             trigger_key: None,
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Pulse,
+            legacy_trigger_key: None,
             sequence: ActionSequence {
                 steps: vec![ActionStep::InterleavedInterval {
                     input: InputEvent::Key(0), // A key
@@ -675,6 +677,7 @@ mod tests {
             trigger_key: None,
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Pulse,
+            legacy_trigger_key: None,
             sequence: ActionSequence {
                 steps: vec![ActionStep::InterleavedInterval {
                     input: InputEvent::MouseButton(MouseButton::Left),
@@ -692,6 +695,7 @@ mod tests {
             trigger_key: None,
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Pulse,
+            legacy_trigger_key: None,
             sequence: ActionSequence {
                 steps: vec![ActionStep::InterleavedInterval {
                     input: InputEvent::MouseButton(MouseButton::Right),
@@ -781,6 +785,7 @@ mod tests {
             trigger_key: None,
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Pulse,
+            legacy_trigger_key: None,
             sequence: ActionSequence {
                 steps: vec![ActionStep::InterleavedInterval {
                     input: InputEvent::MouseButton(MouseButton::Left),
@@ -798,6 +803,7 @@ mod tests {
             trigger_key: None,
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Pulse,
+            legacy_trigger_key: None,
             sequence: ActionSequence {
                 steps: vec![ActionStep::InterleavedInterval {
                     input: InputEvent::MouseButton(MouseButton::Right),
@@ -905,6 +911,7 @@ mod tests {
             trigger_key: None,
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Hold,
+            legacy_trigger_key: None,
             sequence: ActionSequence {
                 steps: vec![ActionStep::SustainedHold {
                     input: InputEvent::MouseButton(MouseButton::Right),
@@ -985,6 +992,7 @@ mod tests {
             trigger_key: None,
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Hold,
+            legacy_trigger_key: None,
             sequence: ActionSequence {
                 steps: vec![ActionStep::SustainedHold {
                     input: InputEvent::MouseButton(MouseButton::Right),
@@ -1001,6 +1009,7 @@ mod tests {
             trigger_key: None,
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Hold,
+            legacy_trigger_key: None,
             sequence: ActionSequence {
                 steps: vec![ActionStep::SustainedHold {
                     input: InputEvent::MouseButton(MouseButton::Left),

@@ -29,6 +29,10 @@ pub struct ProfileData {
     /// Whether the engine should auto-start when this profile loads.
     #[serde(default = "default_true")]
     pub engine_active: bool,
+    /// Profile schema version (MIGR-03). Absent in every pre-v2.1 file, which
+    /// reads as 0. See `crate::hotkey::CURRENT_SCHEMA_VERSION`.
+    #[serde(default)]
+    pub schema_version: u32,
 }
 
 fn default_true() -> bool {
@@ -41,6 +45,7 @@ impl Default for ProfileData {
             name: "Default".to_string(),
             macros: HashMap::new(),
             engine_active: true,
+            schema_version: crate::hotkey::CURRENT_SCHEMA_VERSION,
         }
     }
 }
@@ -127,8 +132,12 @@ impl ProfileManager {
                 _ => format!("Failed to read profile '{}': {}", name, e),
             })?;
 
-        let profile: ProfileData = serde_json::from_str(&json)
+        let mut profile: ProfileData = serde_json::from_str(&json)
             .map_err(|e| format!("Failed to parse profile '{}': {}", name, e))?;
+
+        // Migrate in memory only — no disk write here, so a failed or refused
+        // load leaves the saved file untouched (MIGR-03).
+        crate::hotkey::migrate_profile(&mut profile);
 
         #[cfg(debug_assertions)]
         eprintln!(
@@ -271,6 +280,7 @@ mod tests {
                     trigger_key: None,
                     trigger_modifiers: 0,
                     trigger_mode: crate::state::TriggerMode::Pulse,
+                    legacy_trigger_key: None,
                     sequence: ActionSequence {
                         steps: vec![
                             ActionStep::SustainedHold {
@@ -301,6 +311,7 @@ mod tests {
             name: "StressTest".to_string(),
             macros,
             engine_active: true,
+            schema_version: crate::hotkey::CURRENT_SCHEMA_VERSION,
         };
 
         let json = serde_json::to_string(&profile).unwrap();
@@ -352,6 +363,7 @@ mod tests {
                     trigger_key: None,
                     trigger_modifiers: 0,
                     trigger_mode: crate::state::TriggerMode::Pulse,
+                    legacy_trigger_key: None,
                     sequence: ActionSequence {
                         steps: vec![ActionStep::InterleavedInterval {
                             input: InputEvent::MouseButton(MouseButton::Left),
@@ -366,6 +378,7 @@ mod tests {
             name: "default".to_string(),
             macros,
             engine_active: true,
+            schema_version: crate::hotkey::CURRENT_SCHEMA_VERSION,
         };
         mgr.save_profile(&profile).await.unwrap();
 

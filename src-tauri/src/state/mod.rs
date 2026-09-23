@@ -116,6 +116,12 @@ pub struct MacroConfig {
     /// The behavior mode of this macro when triggered.
     #[serde(default)]
     pub trigger_mode: TriggerMode,
+    /// Pre-v2.1 bare-key trigger keycode retained by migration (MIGR-01, D-04)
+    /// so the UI can name the key that needs rebinding. Its presence IS the
+    /// "needs rebind" flag. @safety-officer: NEVER a live binding — hotkey
+    /// registration reads `trigger_key` only.
+    #[serde(default)]
+    pub legacy_trigger_key: Option<u16>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1000,6 +1006,7 @@ impl StateActor {
             name: "default".to_string(),
             macros: self.state.macros.clone(),
             engine_active: self.state.engine_active, // D-PITFALL-4: never hardcode
+            schema_version: crate::hotkey::CURRENT_SCHEMA_VERSION,
         };
         if let Err(e) = self.profile_mgr.save_profile(&profile).await {
             #[cfg(debug_assertions)]
@@ -1050,6 +1057,7 @@ mod tests {
             trigger_key,
             trigger_modifiers,
             trigger_mode: TriggerMode::Pulse,
+            legacy_trigger_key: None,
         }
     }
 
@@ -1273,6 +1281,7 @@ mod tests {
             name: "default".to_string(),
             macros,
             engine_active: true,
+            schema_version: crate::hotkey::CURRENT_SCHEMA_VERSION,
         };
 
         let json = serde_json::to_string(&profile).expect("profile must serialize");
@@ -1368,6 +1377,7 @@ mod tests {
             trigger_key: None,
             trigger_modifiers: 0,
             trigger_mode: TriggerMode::Pulse,
+            legacy_trigger_key: None,
         };
         state.macros.insert(id_a, mk(id_a));
         state.macros.insert(id_b, mk(id_b));
