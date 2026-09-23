@@ -135,6 +135,19 @@ impl ProfileManager {
         let mut profile: ProfileData = serde_json::from_str(&json)
             .map_err(|e| format!("Failed to parse profile '{}': {}", name, e))?;
 
+        // Refuse a profile from a newer app version rather than silently
+        // downgrading it and dropping fields this version doesn't know about
+        // (A-09, MIGR-03). Checked before migration; returning Err here
+        // reuses the existing read-only failure path, so the file on disk
+        // is left untouched.
+        if profile.schema_version > crate::hotkey::CURRENT_SCHEMA_VERSION {
+            return Err(format!(
+                "Profile '{}' was saved by a newer version of the app (schema {}, this app \
+                 supports up to {}). Update the app to load it.",
+                name, profile.schema_version, crate::hotkey::CURRENT_SCHEMA_VERSION
+            ));
+        }
+
         // Migrate in memory only — no disk write here, so a failed or refused
         // load leaves the saved file untouched (MIGR-03).
         crate::hotkey::migrate_profile(&mut profile);
@@ -399,6 +412,96 @@ mod tests {
             2,
             "a failed load must not wipe saved macros"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Task 2 / MIGR-03 (A-09): a profile whose `schema_version` exceeds the
+    /// current constant is refused — `load_profile` returns `Err` naming both
+    /// versions — rather than silently downgraded, and the file on disk is
+    /// byte-identical afterwards.
+    #[tokio::test]
+    async fn newer_schema_profile_is_refused_and_file_untouched() {
+        let dir = std::env::temp_dir().join(format!("automux_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mgr = ProfileManager {
+            profiles_dir: dir.clone(),
+        };
+
+        let newer_version = crate::hotkey::CURRENT_SCHEMA_VERSION + 1;
+        let json = format!(
+            r#"{{"name":"default","macros":{{}},"engine_active":true,"schema_version":{}}}"#,
+            newer_version
+        );
+        std::fs::write(dir.join("default.json"), &json).unwrap();
+        let before = std::fs::read_to_string(dir.join("default.json")).unwrap();
+
+        let result = mgr.load_profile("default").await;
+        assert!(result.is_err(), "a newer-schema profile must be refused");
+        let msg = result.unwrap_err();
+        assert!(
+            msg.contains(&newer_version.to_string())
+                && msg.contains(&crate::hotkey::CURRENT_SCHEMA_VERSION.to_string()),
+            "error must name both versions: {msg}"
+        );
+
+        let after = std::fs::read_to_string(dir.join("default.json")).unwrap();
+        assert_eq!(
+            before, after,
+            "a refused newer-schema load must not modify the file on disk"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Task 2 / MIGR-03: extends the existing malformed-JSON guarantee to the
+    /// migration path — a parse failure returns `Err` and the file on disk is
+    /// byte-identical afterwards.
+    #[tokio::test]
+    async fn malformed_json_profile_leaves_file_untouched() {
+        let dir = std::env::temp_dir().join(format!("automux_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mgr = ProfileManager {
+            profiles_dir: dir.clone(),
+        };
+
+        let malformed = "{ this is not valid json";
+        std::fs::write(dir.join("default.json"), malformed).unwrap();
+        let before = std::fs::read_to_string(dir.join("default.json")).unwrap();
+
+        let result = mgr.load_profile("default").await;
+        assert!(result.is_err(), "malformed JSON must return Err");
+
+        let after = std::fs::read_to_string(dir.join("default.json")).unwrap();
+        assert_eq!(
+            before, after,
+            "a failed parse must not modify the file on disk"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Task 2: an unknown extra field is ignored by serde and the profile
+    /// still loads.
+    #[tokio::test]
+    async fn unknown_extra_field_still_loads() {
+        let dir = std::env::temp_dir().join(format!("automux_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let mgr = ProfileManager {
+            profiles_dir: dir.clone(),
+        };
+
+        let json = format!(
+            r#"{{"name":"default","macros":{{}},"engine_active":true,"schema_version":{},"totally_unknown_field":"whatever"}}"#,
+            crate::hotkey::CURRENT_SCHEMA_VERSION
+        );
+        std::fs::write(dir.join("default.json"), &json).unwrap();
+
+        let result = mgr.load_profile("default").await;
+        assert!(result.is_ok(), "unknown fields must not fail deserialize");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

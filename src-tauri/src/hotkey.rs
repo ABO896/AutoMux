@@ -331,6 +331,38 @@ mod tests {
         assert_eq!(p.schema_version, CURRENT_SCHEMA_VERSION);
     }
 
+    /// MIGR-03: `migrate_profile` must be total — panic-free on every shape a
+    /// deserializable `ProfileData` can express. Table-driven over the edge
+    /// shapes named in Task 2's behavior list.
+    #[test]
+    fn migrate_totality_table() {
+        // Empty macro map.
+        let mut empty = ProfileData::default();
+        empty.schema_version = 0;
+        migrate_profile(&mut empty);
+        assert_eq!(empty.schema_version, CURRENT_SCHEMA_VERSION);
+        assert!(empty.macros.is_empty());
+
+        // Maximum representable keycode.
+        let (id, mut maxed) = profile_with(mk_macro(Some(u16::MAX), 0, true), 0);
+        migrate_profile(&mut maxed);
+        let m = &maxed.macros[&id];
+        assert_eq!(m.legacy_trigger_key, Some(u16::MAX));
+        assert_eq!(m.trigger_key, None);
+
+        // Already at the current schema version — migrates to an identical
+        // value (nothing left to do; no bare-key macro present).
+        let (id2, mut current) = profile_with(
+            mk_macro(Some(3), NATIVE_MASK & NATIVE_MASK.wrapping_neg(), true),
+            CURRENT_SCHEMA_VERSION,
+        );
+        let before = serde_json::to_string(&current).unwrap();
+        migrate_profile(&mut current);
+        let after = serde_json::to_string(&current).unwrap();
+        assert_eq!(before, after);
+        assert_eq!(current.macros[&id2].trigger_key, Some(3));
+    }
+
     const MASKS: [u64; 2] = [MAC_MASK, WIN_MASK];
 
     /// Individual modifier bits for a mask: (shift, ctrl, alt, cmd/win).
