@@ -5,17 +5,17 @@ milestone_name: Precision Binding & Targeting (Phases 11–13) — IN PROGRESS
 current_phase: 11
 current_phase_name: Precision Trigger Binding & Safe Migration
 status: executing
-stopped_at: Completed 11-03-PLAN.md
-last_updated: "2026-09-23T08:59:19.735Z"
+stopped_at: Completed 11-04-PLAN.md
+last_updated: "2026-09-23T09:15:47.692Z"
 last_activity: 2026-09-21
 last_activity_desc: Phase 11 execution started
-state_head: f1348c57a8f0525bc73a05778b72c0a03b18be86
+state_head: 1b95df458b23dc52965993d1b7effa02664957f7
 progress:
   total_phases: 3
   completed_phases: 10
   total_plans: 9
-  completed_plans: 3
-  percent: 33
+  completed_plans: 4
+  percent: 44
 ---
 
 # Project State
@@ -30,7 +30,7 @@ See: .planning/PROJECT.md (updated 2026-08-06 — milestone v2.1 started)
 ## Current Position
 
 Phase: 11 (Precision Trigger Binding & Safe Migration) — EXECUTING
-Plan: 4 of 9
+Plan: 5 of 9
 Status: Ready to execute
 Last activity: 2026-09-21 — Phase 11 execution started
 
@@ -111,8 +111,8 @@ Not deferred (resolved during this close-out): the `knowledge-base.md` debug-ses
 
 **Resume file:** None
 
-Last session: 2026-09-23T08:59:19.722Z
-Stopped at: Completed 11-03-PLAN.md
+Last session: 2026-09-23T09:15:47.679Z
+Stopped at: Completed 11-04-PLAN.md
 Next: Roadmap is awaiting user approval. Once approved, start with `/gsd-plan-phase 11` (highest-risk, sequenced first — touches the shared HOTKEY_BINDINGS matching semantic that both conflict detection and runtime dispatch depend on). Phase 12 can be planned/executed in parallel with Phase 11 if desired (fully independent subsystem). Phase 13 should follow Phase 12.
 
 ### Quick Tasks Completed
@@ -163,6 +163,7 @@ Next: Roadmap is awaiting user approval. Once approved, start with `/gsd-plan-ph
 | Phase 11 P01 | 15 min | 3 tasks | 3 files |
 | Phase 11 P02 | 15 min | 3 tasks | 5 files |
 | Phase 11 P03 | 90 min | 3 tasks | 5 files |
+| Phase 11 P04 | 15min | 3 tasks | 2 files |
 
 ## Decisions
 
@@ -222,6 +223,7 @@ Plan 07-01 example comment contained 'updater' and matched 'sig.*upload', both o
 
 - [Phase ?]: [2026-08-04] Phase 10 glass-blur descope: root-caused to Tauri's embedded WKWebView not compositing `backdrop-filter` despite computing it correctly (confirmed via getComputedStyle() run directly in the live app's own DevTools — not a proxy — across three debug rounds, two independent fix attempts). Reliable fix (native `window-vibrancy` crate) would need a new dependency + `transparent:true` + macOS/Windows-specific code; user decided aesthetics are secondary to AutoMux's core reliability purpose and declined to pursue it. `src/App.css` simplified to remove the now-dead backdrop-filter/gradient CSS; checklist item 4 waived (not failed) in 10-VERIFICATION.md; UI-01/UI-03 requirements annotated accordingly in REQUIREMENTS.md.
 - [Phase 11]: 11-02: startCapture requireModifier option so only trigger slots reject bare keys; IntlBackslash Windows-only
+- [Phase 11]: 11-04: rendered a genuinely functional compact KeyCaptureField directly on flagged cards (not just a badge) — D-01's own wording and the plan's automated wiring check both required real reuse of the component — Phase 10 Plan 5 had retired per-field inline capture app-wide in favor of the full edit form; this plan restores it for flagged cards only, via a new flaggedRebindMacroId signal mirroring the existing formCapturingSlot mutual-exclusion pattern, while leaving the full edit form untouched
 
 ### Blockers
 
