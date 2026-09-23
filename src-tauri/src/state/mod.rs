@@ -714,61 +714,88 @@ impl StateActor {
                 }
             }
             Intent::BindHotkey(macro_id, keycode, modifiers, reply) => {
-                // UX-11: Conflict pre-check. If a DIFFERENT macro already holds
-                // the (keycode, modifiers) pair, send `Err(msg)` via the
-                // oneshot and DO NOT mutate state. The frontend surfaces the
-                // error as a `ConflictErrorToast` (Plan 08-05). Self-rebind
-                // (same macro, same key+mods) is allowed — falls through
-                // because `check_trigger_key_conflict` returns None for the
-                // self-id match.
-                if let Some(conflicting_id) =
-                    self.check_trigger_key_conflict(macro_id, keycode, modifiers)
+                // Task 1 (11-05, BIND-04/BIND-06, T-11-05-01): validate the
+                // trigger BEFORE the conflict check. A bare-key attempt must
+                // be told it needs a modifier, not told it conflicts with an
+                // unrelated macro that happens to share the keycode. This is
+                // the actual enforcement point — the capture widget's own
+                // checks (plan 11-02) are UX, not a security boundary; any
+                // direct IPC caller reaches this handler regardless of what
+                // the WebView validated.
+                let modifiers = match crate::hotkey::validate_trigger(
+                    keycode,
+                    modifiers,
+                    crate::hotkey::NATIVE_MASK,
+                ) {
+                    Ok(normalized) => normalized,
+                    Err(msg) => {
+                        let _ = reply.send(Err(msg));
+                        return;
+                    }
+                };
+                // UX-11: Conflict pre-check, now against the *normalized*
+                // mask the validator returned — never the raw argument
+                // (Pitfall 8: a profile or a direct IPC call can carry
+                // CapsLock or device bits that would make exact matching
+                // silently never fire if stored raw). If a DIFFERENT macro
+                // already holds the (keycode, modifiers) pair, send
+                // `Err(msg)` via the oneshot and DO NOT mutate state. The
+                // frontend surfaces the error as a `ConflictErrorToast`
+                // (Plan 08-05). Self-rebind (same macro, same key+mods) is
+                // allowed — falls through because `resolve_trigger_key_update`
+                // returns `Ok` for the self-id match.
+                match resolve_trigger_key_update(&self.state, macro_id, Some(keycode), Some(modifiers))
                 {
-                    // Look up the conflicting macro's name for the error message.
-                    // Fall back to the id as a hex string if the macro has
-                    // somehow been removed between the check and the lookup
-                    // (race window — defensive only).
-                    let conflicting_name = self
-                        .state
-                        .macros
-                        .get(&conflicting_id)
-                        .map(|m| m.name.clone())
-                        .unwrap_or_else(|| format!("{:?}", conflicting_id));
-                    let msg = format!(
-                        "Key (keycode {}) is already assigned to \"{}\". Unbind it first or pick a different key.",
-                        keycode, conflicting_name
-                    );
-                    let _ = reply.send(Err(msg));
-                    return;
+                    Err(conflicting_id) => {
+                        // Look up the conflicting macro's name for the error message.
+                        // Fall back to the id as a hex string if the macro has
+                        // somehow been removed between the check and the lookup
+                        // (race window — defensive only).
+                        let conflicting_name = self
+                            .state
+                            .macros
+                            .get(&conflicting_id)
+                            .map(|m| m.name.clone())
+                            .unwrap_or_else(|| format!("{:?}", conflicting_id));
+                        let msg = format!(
+                            "Key (keycode {}) is already assigned to \"{}\". Unbind it first or pick a different key.",
+                            keycode, conflicting_name
+                        );
+                        let _ = reply.send(Err(msg));
+                        return;
+                    }
+                    Ok((new_key, new_mods)) => {
+                        // No conflict — apply the bind. If the macro doesn't
+                        // exist (race with RemoveMacro), the bind is a
+                        // silent no-op; the frontend gets Ok(()) and the
+                        // macro simply doesn't get a hotkey. This matches
+                        // the "no error on no-op" semantics the original
+                        // `bind_hotkey` had on macOS pre-Phase-8.
+                        if let Some(mac) = self.state.macros.get_mut(&macro_id) {
+                            mac.trigger_key = new_key;
+                            mac.trigger_modifiers = new_mods;
+                        }
+                        // Re-build the platform HOTKEY_BINDINGS registry from the
+                        // current macro set and replace it wholesale (RESEARCH.md
+                        // R-4). The platform statics are write-only mirrors of the
+                        // StateActor's view.
+                        let bindings = build_hotkey_bindings_vec(&self.state.macros);
+                        #[cfg(target_os = "macos")]
+                        {
+                            crate::platform::macos::observer::update_hotkey_bindings(bindings);
+                        }
+                        #[cfg(target_os = "windows")]
+                        {
+                            crate::platform::windows::update_hotkey_bindings(bindings);
+                        }
+                        self.reevaluate_all_macros().await;
+                        // UX-12: a fresh bind can introduce/remove input overlap
+                        // with other macros — refresh the derived conflict graph.
+                        self.recompute_conflicts();
+                        self.auto_save_default().await;
+                        let _ = reply.send(Ok(()));
+                    }
                 }
-                // No conflict — apply the bind. If the macro doesn't exist
-                // (race with RemoveMacro), the bind is a silent no-op;
-                // the frontend gets Ok(()) and the macro simply doesn't get
-                // a hotkey. This matches the "no error on no-op" semantics
-                // the original `bind_hotkey` had on macOS pre-Phase-8.
-                if let Some(mac) = self.state.macros.get_mut(&macro_id) {
-                    mac.trigger_key = Some(keycode);
-                    mac.trigger_modifiers = modifiers;
-                }
-                // Re-build the platform HOTKEY_BINDINGS registry from the
-                // current macro set and replace it wholesale (RESEARCH.md
-                // R-4). The platform statics are write-only mirrors of the
-                // StateActor's view.
-                let bindings = build_hotkey_bindings_vec(&self.state.macros);
-                #[cfg(target_os = "macos")]
-                {
-                    crate::platform::macos::observer::update_hotkey_bindings(bindings);
-                }
-                #[cfg(target_os = "windows")]
-                {
-                    crate::platform::windows::update_hotkey_bindings(bindings);
-                }
-                self.reevaluate_all_macros().await;
-                // UX-12: a fresh bind can introduce/remove input overlap
-                // with other macros — refresh the derived conflict graph.
-                self.recompute_conflicts();
-                self.auto_save_default().await;
-                let _ = reply.send(Ok(()));
             }
             Intent::UnbindHotkey(macro_id) => {
                 // UX-11: Clear the trigger on the matching macro (if any),
@@ -1141,6 +1168,136 @@ mod tests {
 
         // Self-rebind: same id, same key+mods → no conflict.
         assert_eq!(check_trigger_key_conflict(&state, id, 96, 0), None);
+    }
+
+    /// Task 1 (11-05): mirrors exactly the two-step pipeline
+    /// `Intent::BindHotkey`'s handler runs — `hotkey::validate_trigger`
+    /// BEFORE `resolve_trigger_key_update` — so behavior tests can assert on
+    /// the combined outcome without a `StateActor` (no Tauri `AppHandle`
+    /// available headlessly, matching this module's established test
+    /// style — see `resolve_trigger_key_update`'s own doc comment). Returns
+    /// `Err` from whichever step rejects first; on `Ok`, the normalized
+    /// modifier mask (never the raw argument).
+    fn resolve_bind_hotkey(state: &AppState, id: Uuid, keycode: u16, raw_mods: u64) -> Result<u64, String> {
+        let mods = crate::hotkey::validate_trigger(keycode, raw_mods, crate::hotkey::NATIVE_MASK)?;
+        match resolve_trigger_key_update(state, id, Some(keycode), Some(mods)) {
+            Ok((_, normalized)) => Ok(normalized),
+            Err(conflicting_id) => {
+                let name = state
+                    .macros
+                    .get(&conflicting_id)
+                    .map(|m| m.name.clone())
+                    .unwrap_or_default();
+                Err(format!(
+                    "Key (keycode {}) is already assigned to \"{}\". Unbind it first or pick a different key.",
+                    keycode, name
+                ))
+            }
+        }
+    }
+
+    /// Task 1 (11-05, BIND-04): a bare-key BindHotkey attempt is rejected
+    /// for needing a modifier, and — since the handler returns on this Err
+    /// before ever reaching `state.macros.get_mut` — the target macro's
+    /// other fields are provably untouched.
+    #[test]
+    fn bind_hotkey_rejects_bare_key_and_leaves_macro_unchanged() {
+        let mut state = AppState::default();
+        let id = Uuid::new_v4();
+        let original = make_macro(id, "target", Some(96), 0x4_0000, ActionSequence::default());
+        state.macros.insert(id, original.clone());
+
+        let err = resolve_bind_hotkey(&state, id, 50, 0).unwrap_err();
+        assert!(err.contains("modifier"), "expected modifier-required message: {err}");
+
+        let mac = state.macros.get(&id).unwrap();
+        assert_eq!(mac.name, original.name);
+        assert_eq!(mac.trigger_key, original.trigger_key);
+        assert_eq!(mac.trigger_modifiers, original.trigger_modifiers);
+        assert_eq!(mac.target_app, original.target_app);
+        assert_eq!(mac.trigger_mode, original.trigger_mode);
+    }
+
+    /// Task 1 (11-05, Pitfall 8): junk-only modifier bits (outside the
+    /// native mask) normalize to zero, so validation rejects them for the
+    /// same "needs a modifier" reason — the macro is left unchanged.
+    #[test]
+    fn bind_hotkey_rejects_junk_only_modifiers_and_leaves_macro_unchanged() {
+        let mut state = AppState::default();
+        let id = Uuid::new_v4();
+        let original = make_macro(id, "target", None, 0, ActionSequence::default());
+        state.macros.insert(id, original.clone());
+
+        let junk: u64 = if cfg!(target_os = "macos") { 0x1_0000 } else { 0x10 };
+        let err = resolve_bind_hotkey(&state, id, 50, junk).unwrap_err();
+        assert!(err.contains("modifier"), "expected modifier-required message: {err}");
+
+        let mac = state.macros.get(&id).unwrap();
+        assert_eq!(mac.trigger_key, original.trigger_key);
+        assert_eq!(mac.trigger_modifiers, original.trigger_modifiers);
+    }
+
+    /// Task 1 (11-05): a modifier keycode cannot itself be the trigger key.
+    #[test]
+    fn bind_hotkey_rejects_modifier_keycode_as_trigger() {
+        let state = AppState::default();
+        let id = Uuid::new_v4();
+        let (modifier_keycode, ctrl): (u16, u64) = if cfg!(target_os = "macos") {
+            (54, 0x4_0000) // Cmd R — one of MAC_MODIFIER_KEYCODES
+        } else {
+            (0x11, 0x2) // VK_CONTROL — one of WIN_MODIFIER_KEYCODES
+        };
+        let err = resolve_bind_hotkey(&state, id, modifier_keycode, ctrl).unwrap_err();
+        assert!(err.contains("modifier"), "expected modifier-key-as-trigger message: {err}");
+    }
+
+    /// Task 1 (11-05, T-11-05-02): the emergency chord itself, and any
+    /// superset of it, is rejected — naming the emergency stop.
+    #[test]
+    fn bind_hotkey_rejects_emergency_chord_and_superset() {
+        let state = AppState::default();
+        let id = Uuid::new_v4();
+        let (e_key, e_mods) = crate::hotkey::emergency_chord(crate::hotkey::NATIVE_MASK);
+
+        let err = resolve_bind_hotkey(&state, id, e_key, e_mods).unwrap_err();
+        assert!(err.to_lowercase().contains("emergency"), "expected emergency message: {err}");
+
+        // Superset: add a modifier bit outside the emergency chord's own set.
+        let extra: u64 = if cfg!(target_os = "macos") { 0x8_0000 } else { 0x1 };
+        assert!(extra & e_mods == 0, "sanity: extra bit must not already be part of the emergency chord");
+        let err = resolve_bind_hotkey(&state, id, e_key, e_mods | extra).unwrap_err();
+        assert!(err.to_lowercase().contains("emergency"), "expected emergency message for superset: {err}");
+    }
+
+    /// Task 1 (11-05, Pitfall 8): a valid chord carrying junk bits is
+    /// accepted, and the value that would be stored is the validator's
+    /// normalized mask — never the raw input.
+    #[test]
+    fn bind_hotkey_valid_chord_stores_normalized_mask_not_raw() {
+        let state = AppState::default();
+        let id = Uuid::new_v4();
+        let ctrl: u64 = if cfg!(target_os = "macos") { 0x4_0000 } else { 0x2 };
+        let junk: u64 = if cfg!(target_os = "macos") { 0x1_0000 } else { 0x10 };
+
+        let result = resolve_bind_hotkey(&state, id, 50, ctrl | junk);
+        assert_eq!(result, Ok(ctrl), "stored value must be the normalized mask, not the raw junk-laden input");
+    }
+
+    /// Task 1 (11-05): a valid chord that collides with another macro's
+    /// exact (keycode, modifiers) still rejects with a message naming the
+    /// conflicting macro — validation passing does not bypass the conflict
+    /// check, it only runs before it.
+    #[test]
+    fn bind_hotkey_conflict_message_still_names_conflicting_macro() {
+        let mut state = AppState::default();
+        let id_a = Uuid::new_v4();
+        let id_b = Uuid::new_v4();
+        let ctrl: u64 = if cfg!(target_os = "macos") { 0x4_0000 } else { 0x2 };
+        state.macros.insert(id_a, make_macro(id_a, "alpha", Some(50), ctrl, ActionSequence::default()));
+        state.macros.insert(id_b, make_macro(id_b, "beta", None, 0, ActionSequence::default()));
+
+        let err = resolve_bind_hotkey(&state, id_b, 50, ctrl).unwrap_err();
+        assert!(err.contains("alpha"), "conflict message must name the conflicting macro: {err}");
     }
 
     /// UX-11: Binding a different macro to the same (keycode, modifiers) pair
