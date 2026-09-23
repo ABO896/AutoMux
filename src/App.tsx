@@ -247,15 +247,23 @@ function App() {
   const [conflictError, setConflictError] = createSignal<{
     key: string;
     macroName: string;
+    // T-11-04 (Task 3): the backend's own rejection text, verbatim — the
+    // bare-key rejection from `validate_trigger`, the emergency-shadow
+    // rejection, or the naming-the-other-macro conflict message. When
+    // present, the toast renders this INSTEAD of reconstructing a generic
+    // "key is already assigned to macroName" sentence, so a rejection type
+    // the key/macroName regex extraction doesn't recognize still reaches
+    // the user in the backend's own words rather than a misleading guess.
+    message?: string;
   } | null>(null);
   let _conflictErrorTimer: ReturnType<typeof setTimeout> | null = null;
   // UX-12 (C-2): session-only dismiss flag for the conflict warning region.
   // Resets implicitly when state().conflicts.length returns to 0 because
   // the <Show> predicate re-evaluates. No explicit reset needed.
   const [conflictsDismissed, setConflictsDismissed] = createSignal(false);
-  function showConflictError(key: string, macroName: string) {
+  function showConflictError(key: string, macroName: string, message?: string) {
     if (_conflictErrorTimer !== null) clearTimeout(_conflictErrorTimer);
-    setConflictError({ key, macroName });
+    setConflictError({ key, macroName, message });
     _conflictErrorTimer = setTimeout(() => {
       setConflictError(null);
       _conflictErrorTimer = null;
@@ -599,7 +607,10 @@ function App() {
       const macroMatch = msg.match(/is already assigned to "([^"]+)"/);
       const macroName = macroMatch ? macroMatch[1] : "another macro";
       const keyLabel = triggerKey !== null ? resolveKeyName(triggerKey) : "Key";
-      showConflictError(keyLabel, macroName);
+      // T-11-04 (Task 3): pass the raw backend message through verbatim so
+      // rejection types other than "already assigned to" (bare-key,
+      // emergency-shadow) still reach the user in the backend's own words.
+      showConflictError(keyLabel, macroName, msg);
       console.error("Failed to create macro:", e);
     }
   }
@@ -711,7 +722,8 @@ function App() {
       const macroMatch = msg.match(/is already assigned to "([^"]+)"/);
       const macroName = macroMatch ? macroMatch[1] : "another macro";
       const keyLabel = values.triggerKey !== null ? resolveKeyName(values.triggerKey) : "Key";
-      showConflictError(keyLabel, macroName);
+      // T-11-04 (Task 3): pass the raw backend message through verbatim.
+      showConflictError(keyLabel, macroName, msg);
       console.error("Failed to update macro:", e);
     }
   }
@@ -738,11 +750,15 @@ function App() {
       });
       setFlaggedRebindMacroId(null);
     } catch (e) {
+      // Surface the backend's own rejection message verbatim (D-01's rebind
+      // path) — this is the only place a flagged card's rebind can be
+      // rejected (conflict, still-bare-key, or emergency-shadow), and the
+      // card must stay exactly as flagged as it was: no local mutation here.
       const msg = String(e);
       const macroMatch = msg.match(/is already assigned to "([^"]+)"/);
       const macroName = macroMatch ? macroMatch[1] : "another macro";
       const keyLabel = resolveKeyName(nativeCode);
-      showConflictError(keyLabel, macroName);
+      showConflictError(keyLabel, macroName, msg);
       console.error("Failed to rebind flagged macro:", e);
     }
   }
@@ -1220,9 +1236,14 @@ function App() {
               >
                 <span>✕</span>
                 <div class="flex-1">
-                  <p class="font-medium">Hotkey already bound</p>
+                  <p class="font-medium">Trigger rejected</p>
+                  {/* T-11-04 (Task 3): prefer the backend's own message
+                      verbatim — it may be a conflict, a still-bare-key
+                      rejection, or the emergency-shadow rejection, not only
+                      "already assigned to". Fall back to the reconstructed
+                      sentence only if no message was captured. */}
                   <p class="text-text-dim text-[11px] mt-0.5">
-                    {err().key} is already assigned to "{err().macroName}". Unbind it first or pick a different key.
+                    {err().message ?? `${err().key} is already assigned to "${err().macroName}". Unbind it first or pick a different key.`}
                   </p>
                 </div>
                 <button
