@@ -159,7 +159,7 @@ AutoMux is a cross-platform desktop auto-clicker and macro automation tool for m
 ## Layers
 - Purpose: User interface only — renders state, calls backend commands
 - Location: `src/`
-- Contains: Single `App.tsx` component with all UI, SolidJS signals for reactive state
+- Contains: `App.tsx` (owns the signals and all `invoke` calls except those of `ProfileMenu` and the form's position picker), `components/`, shared types and wording in `types.ts`
 - Depends on: Tauri JS API (`@tauri-apps/api/core` invoke, `@tauri-apps/api/event` listen)
 - Used by: End user via Tauri WebView
 - Purpose: Thin translation from Tauri `#[command]` invocations to `Intent` enum messages
@@ -225,7 +225,7 @@ AutoMux is a cross-platform desktop auto-clicker and macro automation tool for m
 - Responsibilities: Mounts `<App />` SolidJS component into `#root`
 - Location: `src-tauri/src/ipc/mod.rs`
 - Triggers: `invoke()` calls from frontend
-- Commands: `add_macro`, `remove_macro`, `set_macro_enabled`, `set_macro_target_app`, `get_state`, `get_active_app`, `bind_hotkey`, `unbind_hotkey`, `toggle_engine`, `request_accessibility`, `check_accessibility`, `set_macro_sequence`, `update_step_interval`, `save_profile`, `load_profile`, `delete_profile`, `list_profiles`
+- Commands (see `lib.rs` for the full list): `add_macro`, `remove_macro`, `set_macro_enabled`, `set_macro_target_app`, `get_state`, `get_active_app`, `bind_hotkey`, `unbind_hotkey`, `toggle_engine`, `request_accessibility`, `check_accessibility`, `set_macro_sequence`, `update_step_interval`, `save_profile`, `load_profile`, `delete_profile`, `list_profiles`
 ## Architectural Constraints
 - **Threading:** Two long-lived Tokio async tasks (StateActor, Scheduler) communicate via bounded mpsc channels. Platform observer runs on a separate OS thread (CGEventTap requires CFRunLoop). Input injection is always synchronous in the StateActor task.
 - **Global state:** Static `OnceLock` singletons in `platform/macos/observer.rs` — `STATE_TX`, `TAP_INITIALIZED`, `REGISTRY`, `ACTIVE_APP`, `HOTKEY_BINDINGS`. These are initialized once and never mutated structurally after init.

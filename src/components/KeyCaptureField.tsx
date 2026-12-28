@@ -1,85 +1,64 @@
 import type { Component } from "solid-js";
 import { Show } from "solid-js";
+import Icon from "./Icon";
+import type { KeyCapture } from "../capture";
 
-// D-12: reusable key-capture widget, used for trigger chords, the Key Press
-// action and the rebind control on flagged cards. App owns the single keydown
-// listener (T-03-08); this component only reflects state and delegates.
-// Props are accessors read inline, never destructured.
 interface KeyCaptureFieldProps {
   // What is being set, for assistive tech, e.g. "Hotkey".
   name: string;
-  // Text when not recording: the committed key, or a placeholder.
-  label: () => string;
-  // Whether `label()` is a committed value rather than a placeholder.
-  hasValue: () => boolean;
-  // Whether THIS instance is the one capturing.
-  recording: () => boolean;
-  // Live echo of the modifiers held while recording ("" when none).
-  heldModifiers: () => string;
-  onStartCapture: () => void;
-  onCancelRecording: () => void;
-  // When given, a committed value can be removed.
+  capture: KeyCapture;
+  // This field's name in `capture`.
+  slot: string;
+  // The recorded key as text, or null for none.
+  value: string | null;
+  placeholder: string;
+  requireModifier?: boolean;
+  onCommit: (key: number, modifiers: number) => void;
+  // When given, a recorded value can be removed.
   onClear?: () => void;
-  // Smaller styling for the macro card's meta row.
-  compact?: boolean;
-  // D-06: why the last key press was rejected.
-  captureError?: () => string | null;
 }
 
+/** A button that records the next key press. */
 const KeyCaptureField: Component<KeyCaptureFieldProps> = (props) => {
+  const recording = () => props.capture.recording(props.slot);
   const text = () => {
-    if (!props.recording()) return props.label();
-    return props.heldModifiers() ? `${props.heldModifiers()} …` : "Press a key…";
+    if (!recording()) return props.value ?? props.placeholder;
+    return props.capture.held() ? `${props.capture.held()} …` : "Press a key…";
   };
-  const tone = () => {
-    if (props.recording()) return "border-accent text-accent";
-    return props.hasValue()
-      ? "border-border text-text-main hover:border-border-hover"
-      : "border-border text-text-dim hover:border-border-hover hover:text-text-main";
-  };
-  const sideButton =
-    "text-text-dim hover:text-text-main leading-none cursor-pointer px-1.5 py-1 rounded";
+  const removable = () => !recording() && props.value !== null && props.onClear;
 
   return (
-    <div class="flex flex-col min-w-0">
+    <div class="min-w-0">
       <div class="flex items-center gap-1">
         <button
           type="button"
           aria-label={`${props.name}: ${text()}`}
-          onClick={() => props.onStartCapture()}
-          class={`border cursor-pointer text-left truncate transition-colors ${
-            props.compact
-              ? "px-1.5 py-0.5 rounded border-dashed text-[11px] font-semibold"
-              : "flex-1 bg-background rounded-lg px-3 py-2 text-sm"
-          } ${tone()}`}
+          onClick={() =>
+            props.capture.start(props.slot, props.onCommit, {
+              requireModifier: props.requireModifier,
+            })
+          }
+          class="field capture"
+          data-recording={recording()}
+          data-empty={props.value === null}
         >
           {text()}
         </button>
-        <Show when={props.recording()}>
+        <Show when={recording() || removable()}>
           <button
             type="button"
-            class={sideButton}
-            aria-label={`Cancel setting ${props.name}`}
-            onClick={() => props.onCancelRecording()}
+            class="icon-button"
+            aria-label={`${recording() ? "Cancel setting" : "Remove"} ${props.name}`}
+            title={recording() ? "Cancel" : "Remove"}
+            onClick={() => (recording() ? props.capture.stop() : props.onClear?.())}
           >
-            ✕
-          </button>
-        </Show>
-        <Show when={!props.recording() && props.hasValue() && props.onClear}>
-          <button
-            type="button"
-            class={sideButton}
-            aria-label={`Remove ${props.name}`}
-            title={`Remove ${props.name}`}
-            onClick={() => props.onClear?.()}
-          >
-            ✕
+            <Icon name="close" />
           </button>
         </Show>
       </div>
-      <Show when={props.captureError?.()}>
+      <Show when={props.capture.errorIn(props.slot)}>
         {(message) => (
-          <p class="text-[11px] text-danger mt-1 max-w-[16rem]" role="alert">
+          <p class="text-xs text-danger mt-1" role="alert">
             {message()}
           </p>
         )}

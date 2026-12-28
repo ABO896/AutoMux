@@ -2,6 +2,30 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.2.0] - Unreleased
+
+### Added
+- In-app updates: AutoMux tells you when a new version is out and installs it with one click. Checking at launch can be switched off. Every update is signed, and refused if the signature does not match.
+- Speed as clicks per second or milliseconds, with a slider.
+- Stop by itself after a number of times or a length of time.
+- Random timing, up to ±50%.
+- Double-click.
+- Click at a fixed spot instead of at the cursor.
+- A live rate and count for each running macro.
+- A hotkey that switches AutoMux on and off from any app.
+- A menu bar (macOS) or notification area (Windows) icon, and an option to keep running when the window is closed.
+- A small window that stays on top.
+- Cmd/Ctrl+N for a new macro, Cmd/Ctrl+, for settings.
+
+### Changed
+- New interface: one page instead of a sidebar, macros described in plain words, and a strip under each macro that shows its real rhythm.
+- A name is optional when creating a macro.
+- Hotkeys no longer reach the app in front. On macOS this needs Accessibility to be allowed.
+- macOS builds are signed with a fixed certificate, so that later updates can keep the permissions you gave.
+
+### Upgrading
+- This version has to be installed by hand, because older ones cannot update themselves. On macOS, allow Accessibility and Input Monitoring once more afterwards.
+
 ## [2.1.1] - 2026-12-28
 
 ### Fixed
