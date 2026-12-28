@@ -205,9 +205,9 @@ impl InputProvider for WindowsInputProvider {
     }
 }
 
-/// Switch 1 ms timers on or off. The default tick of about 15.6 ms makes every
-/// macro faster than ~60 presses per second miss its rate. Costs some power,
-/// so it is only on while a repeating macro runs.
+/// Switch 1 ms timers on or off. With the default tick of about 15.6 ms a
+/// 50 ms macro fires unevenly. Costs some power, so it is only on while a
+/// repeating macro runs.
 #[cfg(target_os = "windows")]
 pub fn set_precise_timers(on: bool) {
     use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};

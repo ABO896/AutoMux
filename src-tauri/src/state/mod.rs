@@ -360,6 +360,18 @@ pub(crate) fn checked_trigger(
 
 const MACRO_GONE: &str = "This macro no longer exists.";
 
+/// Older versions saved intervals below today's minimum. Raise them on load, so
+/// the UI shows the rate the macro really runs at.
+fn clamp_intervals(mac: &mut MacroConfig) {
+    use crate::scheduler::clamp_interval_ms;
+    mac.interval_ms = clamp_interval_ms(mac.interval_ms);
+    for step in &mut mac.sequence.steps {
+        if let ActionStep::InterleavedInterval { interval_ms, .. } = step {
+            *interval_ms = clamp_interval_ms(*interval_ms);
+        }
+    }
+}
+
 /// Write a macro's enabled flag. A macro waiting for a new trigger can be
 /// switched off but never on.
 pub(crate) fn set_enabled(state: &mut AppState, id: Uuid, enabled: bool) -> Result<(), String> {
@@ -929,8 +941,9 @@ impl StateActor {
         disable_all: bool,
     ) -> Result<ProfileData, String> {
         let mut profile = self.profile_mgr.load_profile(name).await?;
-        if disable_all {
-            for mac in profile.macros.values_mut() {
+        for mac in profile.macros.values_mut() {
+            clamp_intervals(mac);
+            if disable_all {
                 mac.enabled = false;
             }
         }
@@ -1153,6 +1166,32 @@ mod tests {
         assert!(toggle_from_hotkey(&mut state, id));
         assert!(state.macros[&id].enabled);
         assert!(!toggle_from_hotkey(&mut state, Uuid::new_v4()));
+    }
+
+    #[test]
+    fn saved_intervals_below_the_minimum_are_raised() {
+        let input = InputEvent::Key(3);
+        let sequence = ActionSequence {
+            steps: vec![
+                ActionStep::SustainedHold { input },
+                ActionStep::InterleavedInterval { input, interval_ms: 10 },
+                ActionStep::InterleavedInterval { input, interval_ms: 75 },
+            ],
+        };
+        let mut mac = make_macro(Uuid::new_v4(), "fast", None, 0, sequence);
+        mac.interval_ms = 1;
+        clamp_intervals(&mut mac);
+        assert_eq!(mac.interval_ms, 50);
+        let intervals: Vec<u64> = mac
+            .sequence
+            .steps
+            .iter()
+            .filter_map(|s| match s {
+                ActionStep::InterleavedInterval { interval_ms, .. } => Some(*interval_ms),
+                ActionStep::SustainedHold { .. } => None,
+            })
+            .collect();
+        assert_eq!(intervals, [50, 75]);
     }
 
     /// Neither a global macro nor one explicitly targeting AutoMux may act on it.

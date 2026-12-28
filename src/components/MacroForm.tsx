@@ -12,7 +12,7 @@ import {
 } from "../App";
 
 // Mirror MIN_INTERVAL_MS / MAX_INTERVAL_MS in src-tauri/src/scheduler/mod.rs.
-const MIN_INTERVAL_MS = 5;
+const MIN_INTERVAL_MS = 50;
 const MAX_INTERVAL_MS = 24 * 60 * 60 * 1000;
 
 // D-13: the field set shared by the "New Macro" panel and the inline card

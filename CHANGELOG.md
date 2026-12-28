@@ -5,6 +5,7 @@ All notable changes to this project will be documented in this file.
 ## [2.1.0] - 2026-12-28
 
 ### Changed
+- The shortest repeat interval is 50 ms (20 per second). Saved macros with a shorter one are raised to 50 ms.
 - Changes are auto-saved to the profile in use, not always to Default, and that profile is reopened at the next launch.
 - After an emergency stop, all macros start switched off.
 - Macros never act on AutoMux itself; they wait until another app is in front.
@@ -17,7 +18,7 @@ All notable changes to this project will be documented in this file.
 - macOS: Accessibility no longer shows "Granted" when only Input Monitoring is allowed, a state in which macOS silently discards every click and key press.
 - macOS: hotkeys and the emergency stop work as soon as Input Monitoring is allowed.
 - Windows: opening AutoMux twice brings the running copy forward instead of starting a second one.
-- Fast macros keep their speed. Windows limited them to about 60 presses per second, and both systems could slow them down further in the background.
+- Repeating macros fire evenly, also while AutoMux is minimised or in the background.
 - Held keys and buttons are tracked where they are injected and released on emergency stop and on quit.
 - Holding a hotkey down no longer toggles its macro repeatedly.
 - Editing a macro with several actions no longer discards all but the first.

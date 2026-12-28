@@ -22,7 +22,7 @@ pub fn get_action_drop_count() -> u64 {
 
 /// Shortest and longest repeat interval. The upper bound also keeps timer
 /// arithmetic from overflowing, which would take the whole scheduler down.
-pub const MIN_INTERVAL_MS: u64 = 5;
+pub const MIN_INTERVAL_MS: u64 = 50;
 pub const MAX_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
 
 pub fn clamp_interval_ms(ms: u64) -> u64 {
@@ -482,7 +482,7 @@ mod tests {
     async fn extreme_intervals_are_clamped_without_panicking() {
         let step_id = StepId { macro_id: Uuid::new_v4(), step_index: 0 };
         let input = InputEvent::Key(3);
-        assert_eq!(IntervalTask::new(step_id, input, 0).interval.as_millis(), 5);
+        assert_eq!(IntervalTask::new(step_id, input, 0).interval.as_millis(), 50);
         let mut task = IntervalTask::new(step_id, input, u64::MAX);
         task.advance();
         assert_eq!(task.interval, Duration::from_millis(MAX_INTERVAL_MS));
@@ -631,13 +631,13 @@ mod tests {
     /// Sub-millisecond jitter audit.
     /// Fires a 10ms interval for 200ms and measures the stddev of gaps.
     #[tokio::test]
-    async fn jitter_audit_10ms_interval() {
+    async fn jitter_audit_50ms_interval() {
         // Other tests and shared CI machines cause stalls; a real timing
         // problem shows in every attempt.
         let mut results = Vec::new();
         for _ in 0..5 {
-            let result = measure_10ms_jitter().await;
-            if result.0 >= 15 && result.1 < 3000.0 {
+            let result = measure_50ms_jitter().await;
+            if result.0 >= 9 && result.1 < 5000.0 {
                 return;
             }
             results.push(result);
@@ -645,8 +645,8 @@ mod tests {
         panic!("Jitter too high in every attempt (fires, stddev in µs): {results:?}");
     }
 
-    /// Run a 10 ms macro for 200 ms; returns (fires, stddev of the gaps in µs).
-    async fn measure_10ms_jitter() -> (usize, f64) {
+    /// Run a 50 ms macro for 500 ms; returns (fires, stddev of the gaps in µs).
+    async fn measure_50ms_jitter() -> (usize, f64) {
         let (intent_tx, intent_rx) = mpsc::channel::<SchedulerIntent>(100);
         let (action_tx, mut action_rx) = mpsc::channel::<ActionReady>(256);
 
@@ -659,7 +659,7 @@ mod tests {
         let config = MacroConfig {
             id: macro_id,
             name: "Jitter Test".into(),
-            interval_ms: 10,
+            interval_ms: 50,
             enabled: true,
             target_app: None,
             trigger_key: None,
@@ -669,7 +669,7 @@ mod tests {
             sequence: ActionSequence {
                 steps: vec![ActionStep::InterleavedInterval {
                     input: InputEvent::Key(0), // A key
-                    interval_ms: 10,
+                    interval_ms: 50,
                 }],
             },
         };
@@ -678,7 +678,7 @@ mod tests {
             .send(SchedulerIntent::StartMacro(config))
             .await
             .unwrap();
-        tokio::time::sleep(Duration::from_millis(200)).await;
+        tokio::time::sleep(Duration::from_millis(500)).await;
 
         intent_tx
             .send(SchedulerIntent::StopMacro(macro_id))
@@ -712,7 +712,7 @@ mod tests {
         let stddev = variance.sqrt();
 
         eprintln!(
-            "[Jitter Audit] samples={}, mean_gap={:.0}µs, stddev={:.0}µs, target=10000µs",
+            "[Jitter Audit] samples={}, mean_gap={:.0}µs, stddev={:.0}µs, target=50000µs",
             gaps.len(),
             mean,
             stddev
