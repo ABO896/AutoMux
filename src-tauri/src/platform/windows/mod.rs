@@ -205,6 +205,40 @@ impl InputProvider for WindowsInputProvider {
     }
 }
 
+/// Switch 1 ms timers on or off. The default tick of about 15.6 ms makes every
+/// macro faster than ~60 presses per second miss its rate. Costs some power,
+/// so it is only on while a repeating macro runs.
+#[cfg(target_os = "windows")]
+pub fn set_precise_timers(on: bool) {
+    use windows::Win32::Media::{timeBeginPeriod, timeEndPeriod};
+    use windows::Win32::System::Threading::{
+        GetCurrentProcess, ProcessPowerThrottling, SetProcessInformation,
+        PROCESS_POWER_THROTTLING_CURRENT_VERSION, PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        PROCESS_POWER_THROTTLING_STATE,
+    };
+    if !on {
+        unsafe { timeEndPeriod(1) };
+        return;
+    }
+    // Windows 11 ignores the request while the window is minimised or covered,
+    // which is how AutoMux normally runs, unless the process opts out. Older
+    // versions do not know the flag and need no opt-out, so failing is fine.
+    let state = PROCESS_POWER_THROTTLING_STATE {
+        Version: PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+        ControlMask: PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION,
+        StateMask: 0,
+    };
+    unsafe {
+        let _ = SetProcessInformation(
+            GetCurrentProcess(),
+            ProcessPowerThrottling,
+            &state as *const _ as *const std::ffi::c_void,
+            std::mem::size_of_val(&state) as u32,
+        );
+        timeBeginPeriod(1);
+    }
+}
+
 // ── PlatformObserver (Windows) ──────────────────────────────────
 
 pub struct WindowsPlatformObserver;

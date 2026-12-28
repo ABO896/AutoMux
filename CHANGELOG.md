@@ -17,6 +17,7 @@ All notable changes to this project will be documented in this file.
 - macOS: Accessibility no longer shows "Granted" when only Input Monitoring is allowed, a state in which macOS silently discards every click and key press.
 - macOS: hotkeys and the emergency stop work as soon as Input Monitoring is allowed.
 - Windows: opening AutoMux twice brings the running copy forward instead of starting a second one.
+- Fast macros keep their speed. Windows limited them to about 60 presses per second, and both systems could slow them down further in the background.
 - Held keys and buttons are tracked where they are injected and released on emergency stop and on quit.
 - Holding a hotkey down no longer toggles its macro repeatedly.
 - Editing a macro with several actions no longer discards all but the first.

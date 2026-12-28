@@ -151,6 +151,16 @@ pub(crate) fn flags_indicate_injected(flags: u32) -> bool {
 /// so the fix's core logic — distinguishing SendInput-injected keystrokes
 /// from real hardware input — gets real, automated regression coverage
 /// regardless of Windows cross-compile availability.
+/// Ask the OS for accurate timers, or stop asking. Calls must alternate.
+pub fn set_precise_timers(on: bool) {
+    #[cfg(target_os = "macos")]
+    macos::set_precise_timers(on);
+    #[cfg(target_os = "windows")]
+    windows::set_precise_timers(on);
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    let _ = on;
+}
+
 #[cfg(test)]
 mod injected_filter_tests {
     use super::flags_indicate_injected;

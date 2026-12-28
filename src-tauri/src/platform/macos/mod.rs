@@ -15,6 +15,35 @@ extern "C" {
     fn AXIsProcessTrustedWithOptions(options: *const c_void) -> u8;
 }
 
+/// Keep App Nap from slowing our timers while a repeating macro runs: AutoMux is
+/// then in the background, usually with its window covered.
+pub fn set_precise_timers(on: bool) {
+    use objc2_foundation::{NSActivityOptions, NSProcessInfo, NSString};
+    use std::sync::Mutex;
+
+    // The activity token as a raw pointer, because the object is not `Send`.
+    static ACTIVITY: Mutex<Option<usize>> = Mutex::new(None);
+    let mut activity = ACTIVITY.lock().unwrap_or_else(|e| e.into_inner());
+    let process = NSProcessInfo::processInfo();
+    if on && activity.is_none() {
+        let token = process.beginActivityWithOptions_reason(
+            NSActivityOptions::UserInitiatedAllowingIdleSystemSleep
+                | NSActivityOptions::LatencyCritical,
+            &NSString::from_str("Running a macro"),
+        );
+        *activity = Some(objc2::rc::Retained::into_raw(token) as usize);
+    } else if !on {
+        if let Some(raw) = activity.take() {
+            // SAFETY: `raw` came from `into_raw` above and is taken only once.
+            unsafe {
+                if let Some(token) = objc2::rc::Retained::from_raw(raw as *mut _) {
+                    process.endActivity(&token);
+                }
+            }
+        }
+    }
+}
+
 /// Whether macOS lets this process create an event tap of the given kind.
 ///
 /// Used instead of `AXIsProcessTrusted()`, which caches its answer per process
