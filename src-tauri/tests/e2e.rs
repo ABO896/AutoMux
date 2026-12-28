@@ -127,7 +127,7 @@ fn macro_runs_single_instance_and_releases_on_quit() {
     use windows::Win32::Foundation::{LPARAM, WPARAM};
     use windows::Win32::UI::Input::KeyboardAndMouse::GetAsyncKeyState;
     use windows::Win32::UI::WindowsAndMessaging::{
-        FindWindowW, PostMessageW, SetForegroundWindow, ShowWindow, SW_MINIMIZE, WM_CLOSE,
+        FindWindowW, IsIconic, PostMessageW, SetForegroundWindow, ShowWindow, SW_MINIMIZE, WM_CLOSE,
     };
     const F22: u16 = 0x85;
     const F23: u16 = 0x86;
@@ -169,8 +169,17 @@ fn macro_runs_single_instance_and_releases_on_quit() {
     let mut second = App(app_command().spawn().unwrap());
     wait_for("a second copy exits", || second.0.try_wait().unwrap().is_some());
     assert!(app.0.try_wait().unwrap().is_none(), "the first copy must keep running");
+    // Polled: a lookup can miss a window that is just being restored.
+    wait_for("the first copy's window is brought back", || {
+        window().is_ok_and(|w| !unsafe { IsIconic(w) }.as_bool())
+    });
 
-    unsafe { PostMessageW(Some(window().unwrap()), WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
+    let mut main_window = None;
+    wait_for("window can be closed", || {
+        main_window = window().ok();
+        main_window.is_some()
+    });
+    unsafe { PostMessageW(main_window, WM_CLOSE, WPARAM(0), LPARAM(0)).unwrap() };
     wait_for("closing the window quits the app", || app.0.try_wait().unwrap().is_some());
     wait_for("quitting releases the key", || !held());
 }
