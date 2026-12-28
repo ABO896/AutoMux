@@ -86,3 +86,14 @@ jobs:
           echo "Checking binary: $BINARY"
           lipo -archs "$BINARY"
           lipo -archs "$BINARY" | grep -q "x86_64" && lipo -archs "$BINARY" | grep -q "arm64"
+
+      # Without its entries here, installed copies would never see the release.
+      - name: Verify the updater manifest
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" --pattern latest.json --dir manifest
+          for platform in ${{ matrix.platform == 'macos-latest' && 'darwin-aarch64 darwin-x86_64' || 'windows-x86_64' }}; do
+            grep -q "\"$platform\"" manifest/latest.json || { echo "$platform is missing"; exit 1; }
+          done
