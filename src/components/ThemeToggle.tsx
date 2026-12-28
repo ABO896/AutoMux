@@ -26,15 +26,15 @@ const NEXT_LABEL: Record<ThemePreference, string> = {
 
 const ThemeToggle: Component<ThemeToggleProps> = (props) => {
   return (
-    <div
+    <button
+      type="button"
       class="flex flex-col items-center gap-1 px-2 py-3 rounded-lg cursor-pointer text-text-muted hover:text-text-main transition-colors w-16"
       onClick={() => props.onCycle()}
-      title={props.preference().charAt(0).toUpperCase() + props.preference().slice(1)}
+      title={`Theme: ${props.preference()}`}
       aria-label={NEXT_LABEL[props.preference()]}
-      role="button"
     >
       <span class="text-base">{GLYPHS[props.preference()]}</span>
-    </div>
+    </button>
   );
 };
 

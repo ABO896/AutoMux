@@ -1,3 +1,11 @@
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
+
+/// Identifier the observers report when AutoMux itself is the active app,
+/// recognized by process id so it also holds for unbundled dev builds.
+pub const SELF_APP_ID: &str = "com.alvaro.automux";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum MouseButton {
     Left,
@@ -22,6 +30,86 @@ pub trait PlatformObserver {
     fn get_active_app(&self) -> Option<String>;
     fn start_observing(&mut self);
     fn stop_observing(&mut self);
+}
+
+// ── Held-input tracking ─────────────────────────────────────────
+
+/// An input AutoMux has pressed and not yet released.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum HeldInput {
+    Key(u16),
+    Mouse(MouseButton),
+}
+
+/// Records injected presses at the injection site, so they can be released
+/// when the app stops abruptly.
+///
+/// @safety-officer: this must not be derived from observing the event stream.
+/// macOS events posted at the session level never reach our HID-level tap, so
+/// a tap-fed registry stays empty and an emergency stop releases nothing.
+/// Never post an event while the lock is held.
+#[derive(Default)]
+pub struct HeldInputs {
+    held: Mutex<Option<HashSet<HeldInput>>>,
+    halted: AtomicBool,
+}
+
+impl HeldInputs {
+    pub const fn new() -> Self {
+        Self {
+            held: Mutex::new(None),
+            halted: AtomicBool::new(false),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Option<HashSet<HeldInput>>> {
+        // A poisoned lock must not stop held keys from being released.
+        self.held.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Record a press or release about to be posted. Returns false when it
+    /// must not be posted: injection has been halted and this is a press.
+    pub fn track(&self, input: HeldInput, is_down: bool) -> bool {
+        let mut guard = self.lock();
+        let held = guard.get_or_insert_default();
+        if !is_down {
+            held.remove(&input);
+            return true;
+        }
+        if self.halted.load(Ordering::SeqCst) {
+            return false;
+        }
+        held.insert(input);
+        true
+    }
+
+    /// Refuse every further press. Used right before the process exits.
+    pub fn halt(&self) {
+        self.halted.store(true, Ordering::SeqCst);
+    }
+
+    /// Take everything currently held, leaving nothing tracked.
+    pub fn drain(&self) -> Vec<HeldInput> {
+        self.lock().take().into_iter().flatten().collect()
+    }
+}
+
+/// Every press AutoMux has injected and not yet released.
+pub static HELD_INPUTS: HeldInputs = HeldInputs::new();
+
+/// Stop injecting for good and release everything held. Call before exiting.
+///
+/// Releases are posted twice: another thread may have passed the `track` check
+/// and post its press just after the first round.
+pub fn release_all_before_exit(release: impl Fn(HeldInput)) {
+    HELD_INPUTS.halt();
+    let held = HELD_INPUTS.drain();
+    if held.is_empty() {
+        return;
+    }
+    held.iter().copied().for_each(&release);
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    held.iter().copied().for_each(&release);
 }
 
 #[cfg(target_os = "macos")]
@@ -87,5 +175,29 @@ mod injected_filter_tests {
     #[test]
     fn injected_plus_extended_flags_still_detected() {
         assert!(flags_indicate_injected(0x11));
+    }
+}
+
+#[cfg(test)]
+mod held_input_tests {
+    use super::{HeldInput, HeldInputs, MouseButton};
+
+    #[test]
+    fn drain_returns_only_unreleased_inputs_once() {
+        let inputs = HeldInputs::new();
+        assert!(inputs.track(HeldInput::Key(3), true));
+        assert!(inputs.track(HeldInput::Mouse(MouseButton::Right), true));
+        assert!(inputs.track(HeldInput::Key(3), false));
+        assert_eq!(inputs.drain(), vec![HeldInput::Mouse(MouseButton::Right)]);
+        assert!(inputs.drain().is_empty());
+    }
+
+    #[test]
+    fn halt_blocks_presses_but_never_releases() {
+        let inputs = HeldInputs::new();
+        inputs.halt();
+        assert!(!inputs.track(HeldInput::Key(3), true));
+        assert!(inputs.track(HeldInput::Key(3), false));
+        assert!(inputs.drain().is_empty());
     }
 }

@@ -16,13 +16,15 @@ interface SidebarProps {
 
 const Sidebar: Component<SidebarProps> = (props) => {
   return (
-    <div class="w-[84px] shrink-0 flex flex-col items-center py-4 gap-1 border-r border-border sidebar-glass">
+    <nav aria-label="Main" class="w-[84px] shrink-0 flex flex-col items-center py-4 gap-1 border-r border-border sidebar-glass">
       <button
         class={`flex flex-col items-center gap-1 px-2 py-3 rounded-lg cursor-pointer transition-colors w-16 ${
           props.activeTab() === "dashboard"
             ? "bg-accent/10 text-accent"
             : "text-text-muted hover:text-text-main"
         }`}
+        type="button"
+        aria-current={props.activeTab() === "dashboard" ? "page" : undefined}
         onClick={() => props.onSelectTab("dashboard")}
       >
         <span class="text-base">⚡</span>
@@ -34,6 +36,8 @@ const Sidebar: Component<SidebarProps> = (props) => {
             ? "bg-accent/10 text-accent"
             : "text-text-muted hover:text-text-main"
         }`}
+        type="button"
+        aria-current={props.activeTab() === "profiles" ? "page" : undefined}
         onClick={() => props.onSelectTab("profiles")}
       >
         <span class="text-base">📁</span>
@@ -43,7 +47,7 @@ const Sidebar: Component<SidebarProps> = (props) => {
       <div class="flex-grow" />
 
       {props.children}
-    </div>
+    </nav>
   );
 };
 

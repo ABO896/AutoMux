@@ -1,4 +1,3 @@
-<!-- GSD:project-start source:PROJECT.md -->
 ## Project
 
 **AutoMux**
@@ -12,9 +11,7 @@ AutoMux is a cross-platform desktop auto-clicker and macro automation tool for m
 - **Tech stack:** Tauri 2 + Rust + SolidJS — no framework changes; improvements must work within this architecture
 - **Compatibility:** Must maintain working builds for both macOS (arm64 + x86_64) and Windows (x64)
 - **Permissions model:** macOS Accessibility permission handling is OS-enforced; the fix must work within what Tauri and CGEvent allow
-<!-- GSD:project-end -->
 
-<!-- GSD:stack-start source:codebase/STACK.md -->
 ## Technology Stack
 
 ## Languages
@@ -67,9 +64,7 @@ AutoMux is a cross-platform desktop auto-clicker and macro automation tool for m
 - macOS: signed builds require `signingIdentity` in `tauri.conf.json` (currently `null` — unsigned)
 - Windows: code signing requires `certificateThumbprint` (currently `null` — unsigned); timestamp URL set to `http://timestamp.digicert.com`
 - App identifier: `com.alvaro.automux`
-<!-- GSD:stack-end -->
 
-<!-- GSD:conventions-start source:CONVENTIONS.md -->
 ## Conventions
 
 ## Overview
@@ -137,9 +132,7 @@ AutoMux is a cross-platform desktop auto-clicker and macro automation tool for m
 - Rust `#[command]` function names use `snake_case`: `add_macro`, `set_macro_enabled`
 - TypeScript `invoke` call strings use the same `snake_case` names verbatim
 ### Section Separators
-<!-- GSD:conventions-end -->
 
-<!-- GSD:architecture-start source:ARCHITECTURE.md -->
 ## Architecture
 
 ## System Overview
@@ -249,32 +242,7 @@ AutoMux is a cross-platform desktop auto-clicker and macro automation tool for m
 - Platform errors (CGEvent creation failures) are silently dropped with `if let Ok(event) = ...`
 - Emergency stop path (`flush_held_inputs`) is best-effort — does not propagate errors
 ## Cross-Cutting Concerns
-<!-- GSD:architecture-end -->
 
-<!-- GSD:skills-start source:skills/ -->
 ## Project Skills
 
 No project skills found. Add skills to any of: `.claude/skills/`, `.agents/skills/`, `.cursor/skills/`, `.github/skills/`, or `.codex/skills/` with a `SKILL.md` index file.
-<!-- GSD:skills-end -->
-
-<!-- GSD:workflow-start source:GSD defaults -->
-## GSD Workflow Enforcement
-
-Before using Edit, Write, or other file-changing tools, start work through a GSD command so planning artifacts and execution context stay in sync.
-
-Use these entry points:
-- `/gsd-quick` for small fixes, doc updates, and ad-hoc tasks
-- `/gsd-debug` for investigation and bug fixing
-- `/gsd-execute-phase` for planned phase work
-
-Do not make direct repo edits outside a GSD workflow unless the user explicitly asks to bypass it.
-<!-- GSD:workflow-end -->
-
-
-
-<!-- GSD:profile-start -->
-## Developer Profile
-
-> Profile not yet configured. Run `/gsd-profile-user` to generate your developer profile.
-> This section is managed by `generate-claude-profile` -- do not edit manually.
-<!-- GSD:profile-end -->

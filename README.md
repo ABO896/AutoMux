@@ -24,8 +24,8 @@
 - **🔀 Parallel Macro Execution** — Triggering one macro never blocks, queues, or cancels another. Multiple macros run genuinely concurrently on both platforms, with per-macro card indicators (firing / waiting / held / disabled) so concurrent state is visible at a glance.
 - **🔄 Latched Triggering** — Interval-based **Pulse** firing and continuous **Hold** latches, composed into multi-step sequences.
 - **🛡️ Process Detection Parity** — Context-aware macros automatically engage or disengage based on the active application window, natively on both macOS and Windows.
-- **🎹 Hotkey Conflict Safety** — Full practical key range (letters, numbers, F1–F12, modifier combinations). Binding a key already claimed by another macro raises an explicit conflict error instead of silently overwriting it.
-- **📁 Macro Profiles** — Save, load, and delete named macro sets as JSON. Your working set is auto-saved to a `default` profile and restored on launch.
+- **🎹 Hotkey Conflict Safety** — Full practical key range (letters, numbers, numpad, F1–F20) with at least one modifier. Binding a key already claimed by another macro raises an explicit conflict error instead of silently overwriting it.
+- **📁 Macro Profiles** — Save, load, and delete named macro sets as JSON. Changes are auto-saved to the profile in use, which is reopened on launch.
 - **🎨 Light / Dark / Follow-OS Theming** — Redesigned sidebar UI with an Apple-inspired layout on macOS and a matching modern shell on Windows.
 - **🪶 Ultra-Lightweight** — Roughly 60 MB resident (~15 MB Rust backend plus the Tauri WebView), thanks to a bare-metal core and no bundled browser engine.
 - **🛑 Emergency Failsafes** — <kbd>⌘</kbd><kbd>⇧</kbd><kbd>Q</kbd> on macOS, <kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>Q</kbd> on Windows, checked before every configurable hotkey so it can never be suppressed. An Input Tracking Registry guarantees held keys and buttons are flushed, so a Hold sequence can't leave an input stuck.
@@ -55,9 +55,9 @@ The OS-level hook is decoupled from the macro executor. A single `Scheduler` tas
 2. Download the installer for your OS — `.dmg` (macOS, universal: Apple Silicon + Intel) or `.exe` (Windows x64).
 3. Install and run.
 
-**macOS permissions.** AutoMux needs **Accessibility** (System Settings → Privacy & Security → Accessibility) to inject input and observe the active window; some setups additionally prompt for **Input Monitoring**. The app detects and reports missing permissions in-app rather than failing silently.
+**macOS permissions.** AutoMux needs **Accessibility** to click and press keys, and **Input Monitoring** for hotkeys and the emergency stop. Both are under System Settings → Privacy & Security. The app detects and reports missing permissions in-app rather than failing silently.
 
-**Unsigned builds.** Releases are not notarized and Windows builds are not code-signed, so the first launch shows a warning. On macOS: right-click the app → **Open** → **Open**. On Windows: **More info** → **Run anyway**. If you previously granted Accessibility to an older build, macOS may ask you to re-add AutoMux after an upgrade — the app detects this identity change and tells you.
+**Unsigned builds.** Releases are not notarized and Windows builds are not code-signed, so the first launch shows a warning. On macOS: try to open the app once, then go to System Settings → Privacy & Security and click **Open Anyway**. On Windows: **More info** → **Run anyway**. If you previously granted Accessibility to an older build, macOS may ask you to re-add AutoMux after an upgrade — the app detects this identity change and tells you.
 
 ### Building from Source
 
@@ -78,7 +78,7 @@ npm run tauri dev
 npm run tauri build
 ```
 
-Run the Rust test suite with `cd src-tauri && cargo test`.
+Run the Rust test suite with `cd src-tauri && cargo test`, and check types with `npm run typecheck`. CI also drives the built app end to end (`src-tauri/tests/e2e.rs`).
 
 ## 🏗️ Architecture
 

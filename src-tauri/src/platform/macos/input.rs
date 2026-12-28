@@ -1,4 +1,4 @@
-use crate::platform::{InputProvider, MouseButton};
+use crate::platform::{HeldInput, InputProvider, MouseButton, HELD_INPUTS};
 use core_graphics::event::{CGEvent, CGEventTapLocation, CGEventType, CGMouseButton, EventField};
 use core_graphics::event_source::{CGEventSource, CGEventSourceStateID};
 use core_graphics::geometry::CGPoint;
@@ -25,15 +25,60 @@ impl MacInputProvider {
     fn source() -> Option<CGEventSource> {
         CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok()
     }
-}
 
-impl InputProvider for MacInputProvider {
-    fn inject_key(&self, keycode: u16, is_down: bool) {
+    /// Post the matching "up" event, bypassing the held-input tracker.
+    pub(crate) fn release(input: HeldInput) {
+        match input {
+            HeldInput::Key(keycode) => Self::post_key(keycode, false),
+            HeldInput::Mouse(button) => Self::post_mouse_button(button, false),
+        }
+    }
+
+    fn post_key(keycode: u16, is_down: bool) {
         let Some(source) = Self::source() else { return; };
         if let Ok(event) = CGEvent::new_keyboard_event(source, keycode, is_down) {
             event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, LLMHF_INJECTED);
             // kCGSessionEventTap: requires code signing on macOS 26 — use ad-hoc signing in build.
             event.post(CGEventTapLocation::Session);
+        }
+    }
+
+    fn post_mouse_button(button: MouseButton, is_down: bool) {
+        let Some(source) = Self::source() else { return; };
+
+        // Get the current cursor position for the event.
+        let pos = if let Ok(ev) = CGEvent::new(source.clone()) {
+            ev.location()
+        } else {
+            CGPoint::new(0.0, 0.0)
+        };
+
+        let cg_button = match button {
+            MouseButton::Left => CGMouseButton::Left,
+            MouseButton::Right => CGMouseButton::Right,
+            MouseButton::Center => CGMouseButton::Center,
+        };
+
+        let event_type = match (button, is_down) {
+            (MouseButton::Left, true) => CGEventType::LeftMouseDown,
+            (MouseButton::Left, false) => CGEventType::LeftMouseUp,
+            (MouseButton::Right, true) => CGEventType::RightMouseDown,
+            (MouseButton::Right, false) => CGEventType::RightMouseUp,
+            (MouseButton::Center, true) => CGEventType::OtherMouseDown,
+            (MouseButton::Center, false) => CGEventType::OtherMouseUp,
+        };
+
+        if let Ok(event) = CGEvent::new_mouse_event(source, event_type, pos, cg_button) {
+            event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, LLMHF_INJECTED);
+            event.post(CGEventTapLocation::Session);
+        }
+    }
+}
+
+impl InputProvider for MacInputProvider {
+    fn inject_key(&self, keycode: u16, is_down: bool) {
+        if HELD_INPUTS.track(HeldInput::Key(keycode), is_down) {
+            Self::post_key(keycode, is_down);
         }
     }
 
@@ -87,38 +132,13 @@ impl InputProvider for MacInputProvider {
     }
 
     fn inject_mouse_button_raw(&self, button: MouseButton, is_down: bool) {
-        let Some(source) = Self::source() else { return; };
-
-        // Get the current cursor position for the event.
-        let pos = if let Ok(ev) = CGEvent::new(source.clone()) {
-            ev.location()
-        } else {
-            CGPoint::new(0.0, 0.0)
-        };
-
-        let cg_button = match button {
-            MouseButton::Left => CGMouseButton::Left,
-            MouseButton::Right => CGMouseButton::Right,
-            MouseButton::Center => CGMouseButton::Center,
-        };
-
-        let event_type = match (button, is_down) {
-            (MouseButton::Left, true) => CGEventType::LeftMouseDown,
-            (MouseButton::Left, false) => CGEventType::LeftMouseUp,
-            (MouseButton::Right, true) => CGEventType::RightMouseDown,
-            (MouseButton::Right, false) => CGEventType::RightMouseUp,
-            (MouseButton::Center, true) => CGEventType::OtherMouseDown,
-            (MouseButton::Center, false) => CGEventType::OtherMouseUp,
-        };
-
-        if let Ok(event) = CGEvent::new_mouse_event(source, event_type, pos, cg_button) {
-            event.set_integer_value_field(EventField::EVENT_SOURCE_USER_DATA, LLMHF_INJECTED);
-            event.post(CGEventTapLocation::Session);
+        if HELD_INPUTS.track(HeldInput::Mouse(button), is_down) {
+            Self::post_mouse_button(button, is_down);
         }
     }
 
     fn flush_held_inputs(&self) {
-        crate::platform::macos::observer::flush_held_inputs();
+        HELD_INPUTS.drain().into_iter().for_each(Self::release);
     }
 }
 

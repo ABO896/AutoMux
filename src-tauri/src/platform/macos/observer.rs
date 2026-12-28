@@ -1,11 +1,11 @@
 use crate::platform::PlatformObserver;
+use core_foundation::base::TCFType;
 use core_foundation::runloop::CFRunLoop;
 use core_foundation_sys::runloop::kCFRunLoopCommonModes;
 use core_graphics::event::{
     CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
     CGEventType, EventField,
 };
-use std::collections::HashSet;
 use std::process;
 use std::ptr::NonNull;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,12 +21,6 @@ use objc2_app_kit::{
 };
 use objc2_foundation::{NSNotification, NSObject};
 use uuid::Uuid;
-
-#[derive(Eq, PartialEq, Hash, Clone, Copy, Debug)]
-pub enum ActiveInput {
-    Key(u16),
-    Mouse(u32), // 0: Left, 1: Right, 2: Center
-}
 
 // ── Hotkey Bindings ──────────────────────────────────────────────
 
@@ -46,15 +40,21 @@ pub struct HotkeyBinding {
 }
 
 impl HotkeyBinding {
-    /// Check whether an event matches this binding.
+    /// Exact match (BIND-05): Ctrl+F does not fire on Ctrl+Shift+F. Same
+    /// matcher as conflict detection, so the two always agree.
     fn matches(&self, keycode: u16, flags: CGEventFlags) -> bool {
-        keycode == self.keycode && (flags.bits() & self.modifiers) == self.modifiers
+        crate::hotkey::matches(
+            self.keycode,
+            self.modifiers,
+            keycode,
+            flags.bits(),
+            crate::hotkey::MAC_MASK,
+        )
     }
 }
 
 // ── Static registries ────────────────────────────────────────────
 
-static REGISTRY: OnceLock<Mutex<HashSet<ActiveInput>>> = OnceLock::new();
 static ACTIVE_APP: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 static HOTKEY_BINDINGS: OnceLock<Mutex<Vec<HotkeyBinding>>> = OnceLock::new();
 /// Channel sender so the CGEventTap callback can push Intents into the StateActor.
@@ -73,72 +73,8 @@ static TAP_INITIALIZED: AtomicBool = AtomicBool::new(false);
 ///   5. On any exit branch the spawned thread clears BOTH flags (TAP_STARTING last).
 ///
 /// A concurrent caller that finds TAP_STARTING == true returns `false` immediately,
-/// preventing double-tap injection and REGISTRY corruption.
+/// preventing two live taps, which would handle every hotkey twice.
 static TAP_STARTING: AtomicBool = AtomicBool::new(false);
-
-pub fn get_registry() -> &'static Mutex<HashSet<ActiveInput>> {
-    REGISTRY.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
-pub fn flush_held_inputs() {
-    // @safety-officer: CR-01 — drain registry into a local Vec BEFORE releasing
-    // the lock, then post CGEvents outside the lock.  Posting a CGEvent while
-    // holding the REGISTRY mutex causes a re-entrant deadlock: the CGEventTap
-    // callback fires synchronously and immediately tries to acquire the same mutex.
-    let inputs_to_flush: Vec<ActiveInput> = {
-        let mut reg = get_registry().lock().unwrap();
-        reg.drain().collect()
-    };
-    // Lock released here — safe to post CGEvents.
-    if let Ok(source) = core_graphics::event_source::CGEventSource::new(
-        core_graphics::event_source::CGEventSourceStateID::HIDSystemState,
-    ) {
-        let pos = core_graphics::geometry::CGPoint::new(0.0, 0.0);
-        for input in inputs_to_flush.iter() {
-            match input {
-                ActiveInput::Key(k) => {
-                    if let Ok(up_event) =
-                        core_graphics::event::CGEvent::new_keyboard_event(source.clone(), *k, false)
-                    {
-                        up_event.set_integer_value_field(
-                            EventField::EVENT_SOURCE_USER_DATA,
-                            crate::platform::macos::input::LLMHF_INJECTED,
-                        );
-                        up_event.post(CGEventTapLocation::Session);
-                    }
-                }
-                ActiveInput::Mouse(m) => {
-                    let (ev_type, btn) = match m {
-                        0 => (
-                            CGEventType::LeftMouseUp,
-                            core_graphics::event::CGMouseButton::Left,
-                        ),
-                        1 => (
-                            CGEventType::RightMouseUp,
-                            core_graphics::event::CGMouseButton::Right,
-                        ),
-                        _ => (
-                            CGEventType::OtherMouseUp,
-                            core_graphics::event::CGMouseButton::Center,
-                        ),
-                    };
-                    if let Ok(up_event) = core_graphics::event::CGEvent::new_mouse_event(
-                        source.clone(),
-                        ev_type,
-                        pos,
-                        btn,
-                    ) {
-                        up_event.set_integer_value_field(
-                            EventField::EVENT_SOURCE_USER_DATA,
-                            crate::platform::macos::input::LLMHF_INJECTED,
-                        );
-                        up_event.post(CGEventTapLocation::Session);
-                    }
-                }
-            }
-        }
-    }
-}
 
 fn get_active_app_state() -> &'static Mutex<Option<String>> {
     ACTIVE_APP.get_or_init(|| Mutex::new(None))
@@ -159,19 +95,6 @@ pub fn update_hotkey_bindings(bindings: Vec<HotkeyBinding>) {
     *get_hotkey_bindings().lock().unwrap() = bindings;
 }
 
-/// Add a single hotkey binding at runtime.
-pub fn add_hotkey_binding(binding: HotkeyBinding) {
-    get_hotkey_bindings().lock().unwrap().push(binding);
-}
-
-/// Remove all hotkey bindings for a given macro.
-pub fn remove_hotkey_bindings_for(macro_id: &Uuid) {
-    get_hotkey_bindings()
-        .lock()
-        .unwrap()
-        .retain(|b| !matches!(&b.action, HotkeyAction::ToggleMacro(id) if id == macro_id));
-}
-
 /// List all user-facing running applications using NSWorkspace.
 /// Filters to Regular activation policy (excludes daemons and agents).
 /// Thread-safe: NSWorkspace.runningApplications is documented as thread-safe.
@@ -181,6 +104,7 @@ pub fn list_running_apps_impl() -> Result<Vec<crate::ipc::RunningApp>, String> {
     let mut result: Vec<crate::ipc::RunningApp> = apps
         .iter()
         .filter(|app| app.activationPolicy() == NSApplicationActivationPolicy::Regular)
+        .filter(|app| app.processIdentifier() != own_pid())
         .filter_map(|app| {
             let bundle_id = app.bundleIdentifier()?.to_string();
             let name = app
@@ -193,8 +117,35 @@ pub fn list_running_apps_impl() -> Result<Vec<crate::ipc::RunningApp>, String> {
             })
         })
         .collect();
-    result.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+    result.sort_by_key(|app| app.display_name.to_lowercase());
     Ok(result)
+}
+
+fn own_pid() -> i32 {
+    process::id() as i32
+}
+
+/// Targeting identifier for an app: its bundle ID, or our own fixed ID when it
+/// is AutoMux. `None` for an app without a bundle ID.
+fn app_identifier(app: &NSRunningApplication) -> Option<String> {
+    if app.processIdentifier() == own_pid() {
+        return Some(crate::platform::SELF_APP_ID.to_string());
+    }
+    app.bundleIdentifier().map(|id| id.to_string())
+}
+
+/// Record the active app and tell the StateActor.
+///
+/// @safety-officer: an unidentifiable app must be reported as `None`, not
+/// skipped — otherwise a macro scoped to the previous app keeps firing into it.
+fn publish_active_app(app: &NSRunningApplication) {
+    let id = app_identifier(app);
+    #[cfg(debug_assertions)]
+    eprintln!("[Observer] active-app changed -> {:?}", id);
+    *get_active_app_state().lock().unwrap() = id.clone();
+    if let Some(tx) = STATE_TX.get() {
+        let _ = tx.try_send(crate::state::Intent::ActiveAppChanged(id));
+    }
 }
 
 /// Returns whether the CGEventTap has been initialized.
@@ -235,16 +186,7 @@ pub fn initialize_tap() -> bool {
             CGEventTapLocation::HID,
             CGEventTapPlacement::HeadInsertEventTap,
             CGEventTapOptions::ListenOnly,
-            vec![
-                CGEventType::KeyDown,
-                CGEventType::KeyUp,
-                CGEventType::LeftMouseDown,
-                CGEventType::LeftMouseUp,
-                CGEventType::RightMouseDown,
-                CGEventType::RightMouseUp,
-                CGEventType::OtherMouseDown,
-                CGEventType::OtherMouseUp,
-            ],
+            vec![CGEventType::KeyDown],
             move |_tap_proxy, event_type, event| {
                 // Option B (D-1): When the OS disables the tap (TapDisabledByTimeout or
                 // TapDisabledByUserInput), stop the CFRunLoop instead of spawning a thread
@@ -256,21 +198,16 @@ pub fn initialize_tap() -> bool {
                 // an Arc<Mutex<Option<CGEventTap>>> sent to a worker thread would violate the
                 // lifetime borrow or require unsafe lifetime erasure. Option B avoids all of
                 // this: we let the tap drop cleanly on its owning thread by stopping the
-                // CFRunLoop, then rely on the existing 3s check_accessibility poll in
-                // ipc/mod.rs:193-206 to call initialize_tap() again (≤ 3s restart gap).
-                //
-                // @safety-officer: TAP_INITIALIZED is cleared first, TAP_STARTING last —
-                // TAP_STARTING is the in-flight spawn guard; clearing it last ensures any
-                // concurrent caller only proceeds after TAP_INITIALIZED has its final value.
+                // CFRunLoop, then rely on `spawn_tap_watchdog` to start a new one.
                 if matches!(
                     event_type,
                     CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
                 ) {
                     #[cfg(debug_assertions)]
                     eprintln!("[Observer] CGEventTap disabled — stopping CFRunLoop for clean teardown (Option B)");
-                    // Reset guards so the 3s check_accessibility poll can reinitialize the tap.
-                    TAP_INITIALIZED.store(false, Ordering::Release);
-                    TAP_STARTING.store(false, Ordering::Release);
+                    // The thread below clears both guards once this tap is fully torn
+                    // down. Clearing them here would let a new tap start first, and
+                    // this thread would then mark that live tap as not running.
                     // Stop the CFRunLoop on this thread — tap drops cleanly after run() returns.
                     CFRunLoop::get_current().stop();
                     return None;
@@ -278,38 +215,7 @@ pub fn initialize_tap() -> bool {
 
                 let user_data = event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA);
                 if user_data == crate::platform::macos::input::LLMHF_INJECTED {
-                    let mut reg = get_registry().lock().unwrap();
-                    match event_type {
-                        CGEventType::KeyDown => {
-                            let keycode =
-                                event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
-                            reg.insert(ActiveInput::Key(keycode as u16));
-                        }
-                        CGEventType::KeyUp => {
-                            let keycode =
-                                event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
-                            reg.remove(&ActiveInput::Key(keycode as u16));
-                        }
-                        CGEventType::LeftMouseDown => {
-                            reg.insert(ActiveInput::Mouse(0));
-                        }
-                        CGEventType::LeftMouseUp => {
-                            reg.remove(&ActiveInput::Mouse(0));
-                        }
-                        CGEventType::RightMouseDown => {
-                            reg.insert(ActiveInput::Mouse(1));
-                        }
-                        CGEventType::RightMouseUp => {
-                            reg.remove(&ActiveInput::Mouse(1));
-                        }
-                        CGEventType::OtherMouseDown => {
-                            reg.insert(ActiveInput::Mouse(2));
-                        }
-                        CGEventType::OtherMouseUp => {
-                            reg.remove(&ActiveInput::Mouse(2));
-                        }
-                        _ => {}
-                    }
+                    // Our own injected input never triggers hotkeys.
                     return Some(event.clone());
                 }
 
@@ -335,68 +241,13 @@ pub fn initialize_tap() -> bool {
                             let _ = tx.try_send(crate::state::Intent::TriggerEmergencyStop);
                         }
 
-                        // @safety-officer: CR-01 — drain registry into a local Vec BEFORE
-                        // releasing the lock.  Posting CGEvents while holding the REGISTRY mutex
-                        // causes a re-entrant deadlock (the tap callback re-acquires the mutex).
-                        let inputs_to_release: Vec<ActiveInput> = {
-                            let mut reg = get_registry().lock().unwrap();
-                            reg.drain().collect()
-                        };
-                        // Lock released — safe to post CGEvents.
-                        let pos = event.location();
-                        if let Ok(source) = core_graphics::event_source::CGEventSource::new(
-                            core_graphics::event_source::CGEventSourceStateID::HIDSystemState,
-                        ) {
-                            for input in inputs_to_release.iter() {
-                                match input {
-                                    ActiveInput::Key(k) => {
-                                        if let Ok(up_event) =
-                                            core_graphics::event::CGEvent::new_keyboard_event(
-                                                source.clone(),
-                                                *k,
-                                                false,
-                                            )
-                                        {
-                                            up_event.set_integer_value_field(
-                                                EventField::EVENT_SOURCE_USER_DATA,
-                                                crate::platform::macos::input::LLMHF_INJECTED,
-                                            );
-                                            up_event.post(CGEventTapLocation::Session);
-                                        }
-                                    }
-                                    ActiveInput::Mouse(m) => {
-                                        let (ev_type, btn) = match m {
-                                            0 => (
-                                                CGEventType::LeftMouseUp,
-                                                core_graphics::event::CGMouseButton::Left,
-                                            ),
-                                            1 => (
-                                                CGEventType::RightMouseUp,
-                                                core_graphics::event::CGMouseButton::Right,
-                                            ),
-                                            _ => (
-                                                CGEventType::OtherMouseUp,
-                                                core_graphics::event::CGMouseButton::Center,
-                                            ),
-                                        };
-                                        if let Ok(up_event) =
-                                            core_graphics::event::CGEvent::new_mouse_event(
-                                                source.clone(),
-                                                ev_type,
-                                                pos,
-                                                btn,
-                                            )
-                                        {
-                                            up_event.set_integer_value_field(
-                                                EventField::EVENT_SOURCE_USER_DATA,
-                                                crate::platform::macos::input::LLMHF_INJECTED,
-                                            );
-                                            up_event.post(CGEventTapLocation::Session);
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        // Nothing else gets a chance to run after this: stop
+                        // injecting, release every held key and button, and leave
+                        // a marker so relaunching does not resume the macros.
+                        crate::platform::release_all_before_exit(
+                            crate::platform::macos::MacInputProvider::release,
+                        );
+                        crate::persistence::write_emergency_stop_flag();
 
                         process::exit(1);
                     }
@@ -404,6 +255,11 @@ pub fn initialize_tap() -> bool {
                     // ══════════════════════════════════════════════════════════
                     // CONFIGURABLE HOTKEYS — checked AFTER emergency stop
                     // ══════════════════════════════════════════════════════════
+                    // A held trigger auto-repeats; it must toggle once, not
+                    // flip the macro on and off for as long as it is held.
+                    if event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) != 0 {
+                        return Some(event.clone());
+                    }
                     if let Ok(bindings) = get_hotkey_bindings().try_lock() {
                         for binding in bindings.iter() {
                             if binding.matches(keycode as u16, flags) {
@@ -448,6 +304,13 @@ pub fn initialize_tap() -> bool {
                         TAP_STARTING.store(false, Ordering::SeqCst);
                         CFRunLoop::run_current();
                         // run_current() only returns when the run loop is stopped (tap died).
+                        // Dropping the tap does not unregister it from the WindowServer
+                        // (see the probe in platform/macos/mod.rs), so invalidate it.
+                        unsafe {
+                            core_foundation_sys::mach_port::CFMachPortInvalidate(
+                                tap.mach_port.as_concrete_TypeRef(),
+                            );
+                        }
                         // Reset so the tap can be re-initialized on next accessibility grant.
                         TAP_INITIALIZED.store(false, Ordering::SeqCst);
                         TAP_STARTING.store(false, Ordering::SeqCst);
@@ -461,7 +324,7 @@ pub fn initialize_tap() -> bool {
                 }
             }
             Err(_) => {
-                eprintln!("[Observer] CGEventTap::new() failed — check Accessibility permission");
+                eprintln!("[Observer] CGEventTap::new() failed — check Input Monitoring permission");
                 // Reset flags so initialization can be retried after permissions are granted.
                 TAP_INITIALIZED.store(false, Ordering::SeqCst);
                 TAP_STARTING.store(false, Ordering::SeqCst);
@@ -470,6 +333,20 @@ pub fn initialize_tap() -> bool {
     });
 
     true
+}
+
+/// Restart the tap whenever it is down but permission is granted.
+///
+/// @safety-officer: without the tap there are no hotkeys and no emergency stop.
+/// The frontend also polls, but its timers are throttled or suspended while the
+/// window is hidden — exactly when macros usually run.
+pub fn spawn_tap_watchdog() {
+    thread::spawn(|| loop {
+        thread::sleep(std::time::Duration::from_secs(2));
+        if !is_tap_initialized() && super::check_input_monitoring() {
+            initialize_tap();
+        }
+    });
 }
 
 pub struct MacPlatformObserver {
@@ -519,22 +396,7 @@ impl PlatformObserver for MacPlatformObserver {
                 app_from_payload.or_else(|| NSWorkspace::sharedWorkspace().frontmostApplication());
 
             if let Some(app) = app {
-                if let Some(bundle_id) = app.bundleIdentifier() {
-                    let id_string = bundle_id.to_string();
-                    #[cfg(debug_assertions)]
-                    eprintln!("[Observer] active-app changed -> {:?}", id_string);
-
-                    let mut active_app = get_active_app_state().lock().unwrap();
-                    *active_app = Some(id_string.clone());
-                    drop(active_app); // Release lock before sending
-
-                    // Dispatch ActiveAppChanged to the StateActor so
-                    // macros re-evaluate their targeting rules.
-                    if let Some(tx) = STATE_TX.get() {
-                        let _ =
-                            tx.try_send(crate::state::Intent::ActiveAppChanged(Some(id_string)));
-                    }
-                }
+                publish_active_app(&app);
             }
         });
 
@@ -563,21 +425,12 @@ impl PlatformObserver for MacPlatformObserver {
 
         // Initialize current active app
         if let Some(app) = workspace.frontmostApplication() {
-            if let Some(bundle_id) = app.bundleIdentifier() {
-                let id_string = bundle_id.to_string();
-                let mut active_app = get_active_app_state().lock().unwrap();
-                *active_app = Some(id_string.clone());
-                drop(active_app);
-
-                if let Some(tx) = STATE_TX.get() {
-                    let _ = tx.try_send(crate::state::Intent::ActiveAppChanged(Some(id_string)));
-                }
-            }
+            publish_active_app(&app);
         }
 
-        // 2. CGEventTap — only if Accessibility is already granted
+        // 2. CGEventTap — only if listening is already allowed
         // WR-04: Log when initialize_tap returns false so tap failures surface.
-        if super::check_accessibility_permissions(false) {
+        if super::check_input_monitoring() {
             let ok = initialize_tap();
             if !ok {
                 eprintln!("[Observer] CGEventTap initialization returned false — tap may be inactive");
@@ -615,6 +468,21 @@ impl Drop for MacPlatformObserver {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BIND-05: a binding fires on its exact modifiers, ignoring CapsLock.
+    #[test]
+    fn binding_matches_exact_modifiers_only() {
+        let control = CGEventFlags::CGEventFlagControl;
+        let binding = HotkeyBinding {
+            keycode: 3,
+            modifiers: control.bits(),
+            action: HotkeyAction::ToggleEngine,
+        };
+        assert!(binding.matches(3, control));
+        assert!(binding.matches(3, control | CGEventFlags::CGEventFlagAlphaShift));
+        assert!(!binding.matches(3, control | CGEventFlags::CGEventFlagShift));
+        assert!(!binding.matches(3, CGEventFlags::CGEventFlagNull));
+    }
 
     /// UX-13: Pin the macOS CGEventFlag* bit values so the frontend/backend
     /// bit layout cannot silently drift. The frontend's `computeModifiers`

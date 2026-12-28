@@ -1,6 +1,7 @@
 // Platform detection (synchronous, Tauri WebView safe).
 // Used to select the correct lookup table at module scope.
-export const IS_MACOS = navigator.platform.toLowerCase().includes("mac");
+// `platform` is empty in some WebView builds; the user agent is the fallback.
+export const IS_MACOS = /mac/i.test(navigator.platform || navigator.userAgent);
 
 // ── macOS CGKeyCode lookup tables ───────────────────────────────
 // Maps KeyboardEvent.code (e.g. "KeyA", "Space") → CGKeyCode integer.
@@ -89,6 +90,13 @@ const DOM_KEYCODE_TO_CGKEYCODE: Record<string, number> = {
   F10: 109,
   F11: 103,
   F12: 111,
+  F13: 105, F14: 107, F15: 113, F16: 106, F17: 64, F18: 79, F19: 80, F20: 90,
+  Delete: 117,
+  // Numpad
+  Numpad0: 82, Numpad1: 83, Numpad2: 84, Numpad3: 85, Numpad4: 86,
+  Numpad5: 87, Numpad6: 88, Numpad7: 89, Numpad8: 91, Numpad9: 92,
+  NumpadDecimal: 65, NumpadMultiply: 67, NumpadAdd: 69, NumpadDivide: 75,
+  NumpadEnter: 76, NumpadSubtract: 78,
 };
 
 // Maps CGKeyCode integer → human-readable display name.
@@ -103,10 +111,14 @@ const CGKEYCODE_TO_NAME: Record<number, string> = {
   44: "/", 45: "N", 46: "M", 47: ".", 48: "Tab", 49: "Space",
   50: "`", 51: "Delete", 53: "Escape",
   96: "F5", 97: "F6", 98: "F7", 99: "F3", 100: "F8", 101: "F9",
-  103: "F11", 109: "F10", 111: "F12", 113: "F15", 114: "Help",
+  103: "F11", 109: "F10", 111: "F12", 105: "F13", 107: "F14", 113: "F15", 106: "F16",
+  64: "F17", 79: "F18", 80: "F19", 90: "F20", 114: "Help",
   115: "Home", 116: "Page Up", 117: "Fwd Delete", 118: "F4",
   119: "End", 120: "F2", 121: "Page Down", 122: "F1",
   123: "Left Arrow", 124: "Right Arrow", 125: "Down Arrow", 126: "Up Arrow",
+  82: "Num 0", 83: "Num 1", 84: "Num 2", 85: "Num 3", 86: "Num 4",
+  87: "Num 5", 88: "Num 6", 89: "Num 7", 91: "Num 8", 92: "Num 9",
+  65: "Num .", 67: "Num *", 69: "Num +", 75: "Num /", 76: "Num Enter", 78: "Num -",
   // Modifier names are display-only (legacy profiles); absent from capture tables.
   55: "Cmd", 56: "Shift", 57: "Caps Lock", 58: "Option", 59: "Control",
   60: "Right Shift", 61: "Right Option", 62: "Right Control",
@@ -151,9 +163,11 @@ const DOM_KEYCODE_TO_VK: Record<string, number> = {
   // Function keys
   F1: 0x70, F2: 0x71, F3: 0x72, F4: 0x73, F5: 0x74, F6: 0x75,
   F7: 0x76, F8: 0x77, F9: 0x78, F10: 0x79, F11: 0x7a, F12: 0x7b,
+  F13: 0x7c, F14: 0x7d, F15: 0x7e, F16: 0x7f, F17: 0x80, F18: 0x81, F19: 0x82, F20: 0x83,
   // Numpad
   Numpad0: 0x60, Numpad1: 0x61, Numpad2: 0x62, Numpad3: 0x63, Numpad4: 0x64,
   Numpad5: 0x65, Numpad6: 0x66, Numpad7: 0x67, Numpad8: 0x68, Numpad9: 0x69,
+  NumpadMultiply: 0x6a, NumpadAdd: 0x6b, NumpadSubtract: 0x6d, NumpadDecimal: 0x6e, NumpadDivide: 0x6f,
   // Modifiers are deliberately absent: a modifier must never be expressible as
   // a trigger (BIND-03). Their display names live in VK_TO_NAME only.
 };
@@ -176,9 +190,12 @@ const VK_TO_NAME: Record<number, string> = {
   0x70: "F1", 0x71: "F2", 0x72: "F3", 0x73: "F4", 0x74: "F5",
   0x75: "F6", 0x76: "F7", 0x77: "F8", 0x78: "F9", 0x79: "F10",
   0x7a: "F11", 0x7b: "F12",
+  0x7c: "F13", 0x7d: "F14", 0x7e: "F15", 0x7f: "F16",
+  0x80: "F17", 0x81: "F18", 0x82: "F19", 0x83: "F20",
   0x60: "Num 0", 0x61: "Num 1", 0x62: "Num 2", 0x63: "Num 3",
   0x64: "Num 4", 0x65: "Num 5", 0x66: "Num 6", 0x67: "Num 7",
   0x68: "Num 8", 0x69: "Num 9",
+  0x6a: "Num *", 0x6b: "Num +", 0x6d: "Num -", 0x6e: "Num .", 0x6f: "Num /",
   // Modifier names are display-only (legacy profiles); absent from capture tables.
   0x10: "Shift", 0x11: "Ctrl", 0x12: "Alt",
   0xc0: "`", 0xbd: "-", 0xbb: "=", 0xdb: "[", 0xdd: "]", 0xba: ";",

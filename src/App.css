@@ -1,4 +1,5 @@
-@import "tailwindcss";
+/* Scan only the app source: docs and planning notes quote class names too. */
+@import "tailwindcss" source("./");
 
 /* ── Design System — Theme Tokens ────────────────────────────────
    Tailwind v4 attribute-driven theming (RESEARCH.md Pattern 3):
@@ -11,15 +12,15 @@
    keep working unchanged — only the underlying custom-property values
    swap. */
 :root {
-  --font-sans: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: ui-sans-serif, system-ui, "Segoe UI", sans-serif;
   --color-background: #0a0a0f;
   --color-surface: #12121a;
   --color-surface-alt: #1a1a28;
   --color-border: #2a2a3a;
   --color-border-hover: #3a3a50;
   --color-text-main: #e8e8f0;
-  --color-text-muted: #6b6b80;
-  --color-text-dim: #4a4a5a;
+  --color-text-muted: #a2a2b8;
+  --color-text-dim: #85859b;
   --color-accent: #6366f1;
   --color-accent-glow: #818cf880;
   --color-success: #22c55e;
@@ -40,8 +41,8 @@
   --color-border: #2a2a3a;
   --color-border-hover: #3a3a50;
   --color-text-main: #e8e8f0;
-  --color-text-muted: #6b6b80;
-  --color-text-dim: #4a4a5a;
+  --color-text-muted: #a2a2b8;
+  --color-text-dim: #85859b;
   --color-accent: #6366f1;
   --color-accent-glow: #818cf880;
   --color-success: #22c55e;
@@ -59,15 +60,15 @@
   --color-border: #e1e1ea;
   --color-border-hover: #cfcfdc;
   --color-text-main: #1c1c26;
-  --color-text-muted: #6b6b80;
-  --color-text-dim: #9494a6;
+  --color-text-muted: #56566a;
+  --color-text-dim: #6a6a7e;
   --color-accent: #4f46e5;
   --color-accent-glow: #6366f14d;
-  --color-success: #16a34a;
+  --color-success: #15803d;
   --color-success-glow: #16a34a40;
-  --color-danger: #dc2626;
+  --color-danger: #c81e1e;
   --color-danger-glow: #dc262640;
-  --color-warning: #d97706;
+  --color-warning: #a14a06;
   --color-warning-glow: #d9770640;
 }
 
@@ -133,6 +134,21 @@ button, input, select {
   background: var(--color-border-hover);
 }
 
+/* ── Keyboard focus ──────────────────────────────────────────── */
+:is(button, input, select):focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
 /* ── Status Pulse Animation ──────────────────────────────────── */
 @keyframes pulse-glow {
   0%, 100% { opacity: 1; }
@@ -170,6 +186,8 @@ button, input, select {
 
 /* ── Toggle Switch ───────────────────────────────────────────── */
 .toggle-track {
+  display: inline-block;
+  flex-shrink: 0;
   width: 44px;
   height: 24px;
   border-radius: 12px;
@@ -198,4 +216,8 @@ button, input, select {
 
 .toggle-track[data-active="true"] .toggle-thumb {
   transform: translateX(20px);
+}
+
+.toggle-small {
+  zoom: 0.8;
 }

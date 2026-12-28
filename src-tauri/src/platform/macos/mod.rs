@@ -5,6 +5,9 @@ pub use input::MacInputProvider;
 pub use observer::MacPlatformObserver;
 
 use core_foundation::base::TCFType;
+use core_graphics::event::{
+    CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
+};
 use std::ffi::c_void;
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -12,48 +15,44 @@ extern "C" {
     fn AXIsProcessTrustedWithOptions(options: *const c_void) -> u8;
 }
 
-/// Check whether this process has Accessibility permissions.
+/// Whether macOS lets this process create an event tap of the given kind.
+///
+/// Used instead of `AXIsProcessTrusted()`, which caches its answer per process
+/// and keeps returning false after a grant on macOS 15 and later.
+fn can_create_tap(options: CGEventTapOptions) -> bool {
+    // @safety-officer: this probe must not touch TAP_INITIALIZED/TAP_STARTING;
+    // only initialize_tap() in observer.rs does. The event type is one almost
+    // nothing emits, so the instant an active probe exists delays no input.
+    let Ok(tap) = CGEventTap::new(
+        CGEventTapLocation::HID,
+        CGEventTapPlacement::TailAppendEventTap,
+        options,
+        vec![CGEventType::TabletProximity],
+        |_, _, _| None,
+    ) else {
+        return false;
+    };
+    // @safety-officer: idle-input-lag-freeze fix. Creating a tap registers it
+    // with the WindowServer, and dropping it does not unregister it. The UI
+    // polls this every 3 s, so without invalidating it system-wide taps pile up
+    // and slow all input within minutes.
+    unsafe {
+        core_foundation_sys::mach_port::CFMachPortInvalidate(tap.mach_port.as_concrete_TypeRef());
+    }
+    true
+}
+
+/// Check whether this process may inject input (Accessibility).
 ///
 /// - `prompt = false`: silent check, returns current status.
 /// - `prompt = true`: shows the macOS system dialog asking the user to
 ///   grant Accessibility access in System Settings if not already trusted.
+///
+/// Only an active tap needs Accessibility. A listen-only one also succeeds with
+/// just Input Monitoring, while macOS silently discards everything we inject.
 pub fn check_accessibility_permissions(prompt: bool) -> bool {
     if !prompt {
-        use core_graphics::event::{
-            CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
-        };
-        // @safety-officer: This probe tap must NOT set TAP_INITIALIZED or interact with TAP_STARTING.
-        // It is scoped to this function and dropped immediately. Only initialize_tap() in observer.rs
-        // sets those flags. AXIsProcessTrusted() is NOT used here — it caches its result per-process
-        // and returns stale false on macOS 15 Sequoia / 26 Tahoe after a grant.
-        let probe = CGEventTap::new(
-            CGEventTapLocation::HID,
-            CGEventTapPlacement::TailAppendEventTap, // passive observer — avoids false negatives on macOS 15+
-            CGEventTapOptions::ListenOnly,
-            vec![CGEventType::MouseMoved],
-            |_, _, _| None, // listen-only: return value is ignored; avoid unnecessary clone
-        );
-        let is_trusted = probe.is_ok();
-        // @safety-officer: idle-input-lag-freeze fix — CGEventTapCreate registers
-        // a live, OS-level event tap with the WindowServer the instant it
-        // succeeds, independent of whether it's ever added to a run loop. The
-        // `core-graphics` crate's CGEventTap/CFMachPort has NO Drop impl that
-        // calls CFMachPortInvalidate (only the default CFRelease runs), so
-        // simply letting `probe` fall out of scope leaks the underlying Mach
-        // port / tap registration — it stays live until this PROCESS exits.
-        // This function is polled every 3s by the frontend for the entire
-        // time the app is open, so without this explicit invalidation it
-        // leaked ~1 zombie system-wide HID tap per call, degrading input
-        // dispatch for the whole system within 1-3 minutes. Invalidate here
-        // so each probe is fully torn down before the next one is created.
-        if let Ok(tap) = probe {
-            unsafe {
-                core_foundation_sys::mach_port::CFMachPortInvalidate(
-                    tap.mach_port.as_concrete_TypeRef(),
-                );
-            }
-        }
-        return is_trusted;
+        return can_create_tap(CGEventTapOptions::Default);
     }
 
     unsafe {
@@ -88,47 +87,10 @@ pub fn check_accessibility_permissions(prompt: bool) -> bool {
     }
 }
 
-/// Check whether this process has Input Monitoring permissions.
-///
-/// Returns the current status without prompting — same probe pattern as the
-/// silent Accessibility check above. Probe is scoped to this function and
-/// does NOT set `TAP_INITIALIZED` or interact with `TAP_STARTING`.
-///
-/// [RESEARCH §D-05]: Required since macOS 10.15 Catalina; subsumed by
-/// Accessibility when both are needed, but a separate probe is required
-/// because the CGEventTap `ListenOnly` option is the only reliable signal
-/// independent of the stale `AXIsProcessTrusted()` cache.
+/// Check whether this process may observe keys, which hotkeys and the emergency
+/// stop need. Granted by Input Monitoring; Accessibility includes it.
 pub fn check_input_monitoring() -> bool {
-    use core_graphics::event::{
-        CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
-    };
-    // @safety-officer: This probe tap must NOT set TAP_INITIALIZED or interact with TAP_STARTING.
-    // It is scoped to this function and dropped immediately. Only initialize_tap() in observer.rs
-    // sets those flags. AXIsProcessTrusted() is NOT used here — it caches its result per-process
-    // and returns stale false on macOS 15 Sequoia / 26 Tahoe after a grant.
-    let probe = CGEventTap::new(
-        CGEventTapLocation::HID,
-        CGEventTapPlacement::TailAppendEventTap, // passive observer — avoids false negatives on macOS 15+
-        CGEventTapOptions::ListenOnly,
-        vec![CGEventType::MouseMoved],
-        |_, _, _| None, // listen-only: return value is ignored; avoid unnecessary clone
-    );
-    let is_trusted = probe.is_ok();
-    // @safety-officer: idle-input-lag-freeze fix — see matching comment in
-    // check_accessibility_permissions above. This probe is polled every 3s
-    // by the frontend for the entire time the app is open; without this
-    // explicit CFMachPortInvalidate call it leaked a zombie system-wide HID
-    // event tap on every call (core-graphics's CGEventTap/CFMachPort has no
-    // Drop impl beyond CFRelease, which does not unregister the tap with the
-    // WindowServer).
-    if let Ok(tap) = probe {
-        unsafe {
-            core_foundation_sys::mach_port::CFMachPortInvalidate(
-                tap.mach_port.as_concrete_TypeRef(),
-            );
-        }
-    }
-    is_trusted
+    can_create_tap(CGEventTapOptions::ListenOnly)
 }
 
 #[cfg(test)]
@@ -149,12 +111,8 @@ mod tests {
     /// seconds, which degraded input dispatch for the ENTIRE system within 1-3
     /// minutes of the app being open (see .planning/debug/resolved/idle-input-lag-freeze.md).
     ///
-    /// This test mirrors the exact `CGEventTap::new(...)` parameters used by both
-    /// probe call sites above and proves the fix's mechanism: `CFMachPortInvalidate`
-    /// transitions the tap's Mach port from valid to invalid — the same call both
-    /// functions now make before their probe falls out of scope. Keep this test's
-    /// assertions in sync with both call sites; if either drops its
-    /// `CFMachPortInvalidate` call, this is the assertion meant to catch it.
+    /// This proves the mechanism `can_create_tap` relies on: `CFMachPortInvalidate`
+    /// transitions the tap's Mach port from valid to invalid.
     ///
     /// Skips (does not fail) when this test process is not Accessibility-trusted,
     /// since `CGEventTapCreate` then legitimately returns null (an environment
@@ -188,8 +146,7 @@ mod tests {
             "sanity: a freshly created CGEventTap's Mach port must start out valid"
         );
 
-        // Exercise the exact fix applied in check_accessibility_permissions /
-        // check_input_monitoring above.
+        // Exercise the exact fix applied in can_create_tap above.
         unsafe {
             core_foundation_sys::mach_port::CFMachPortInvalidate(raw_ref);
         }

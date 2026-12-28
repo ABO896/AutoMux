@@ -6,7 +6,8 @@
 //!   - Windows: %APPDATA%/com.alvaro.automux/profiles/
 //!
 //! Each profile is a single .json file containing a `ProfileData` struct.
-//! The "default" profile is auto-loaded on startup and auto-saved on changes.
+//! Changes are auto-saved to the active profile, which is remembered across
+//! launches and restored on startup ("Default" until the user picks another).
 //!
 //! @performance-tuner: All I/O is async via `tokio::fs`. JSON parsing uses
 //! `serde_json` which handles multi-MB configs without issue. A 1000-macro
@@ -15,9 +16,20 @@
 use crate::state::MacroConfig;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use tauri::Manager;
 use uuid::Uuid;
+
+/// The built-in profile. Always stored as `default.json`, whatever the case
+/// it was requested in, so it is one profile on case-sensitive disks too.
+pub const DEFAULT_PROFILE: &str = "Default";
+
+/// Remembers the active profile across launches. Lives next to the profile
+/// files, but is not a `.json` so it is never listed as one.
+const ACTIVE_PROFILE_FILENAME: &str = "active_profile.txt";
+
+const MAX_NAME_CHARS: usize = 64;
 
 /// The data persisted within a single profile file.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -42,7 +54,7 @@ fn default_true() -> bool {
 impl Default for ProfileData {
     fn default() -> Self {
         Self {
-            name: "Default".to_string(),
+            name: DEFAULT_PROFILE.to_string(),
             macros: HashMap::new(),
             engine_active: true,
             schema_version: crate::hotkey::CURRENT_SCHEMA_VERSION,
@@ -96,10 +108,69 @@ impl ProfileManager {
             .to_string()
     }
 
+    /// The name a profile is known by: sanitized, with one spelling of Default.
+    pub fn canonical_name(name: &str) -> String {
+        let safe_name = Self::sanitize_name(name);
+        if safe_name.eq_ignore_ascii_case(DEFAULT_PROFILE) {
+            DEFAULT_PROFILE.to_string()
+        } else {
+            safe_name
+        }
+    }
+
+    /// Canonical name for a profile about to be written, or a user-facing
+    /// reason why it cannot be used as a file name.
+    pub fn validate_name(name: &str) -> Result<String, String> {
+        let name = Self::canonical_name(name);
+        if !name.chars().any(char::is_alphanumeric) {
+            return Err("Profile names need at least one letter or number.".to_string());
+        }
+        if name.chars().count() > MAX_NAME_CHARS {
+            return Err(format!("Profile names can be at most {MAX_NAME_CHARS} characters."));
+        }
+        // Device names that Windows refuses as file names, extension or not.
+        let upper = name.to_ascii_uppercase();
+        let numbered_device = upper.len() == 4
+            && (upper.starts_with("COM") || upper.starts_with("LPT"))
+            && upper.ends_with(|c: char| c.is_ascii_digit());
+        if numbered_device || matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL") {
+            return Err(format!("\"{name}\" is a reserved name. Pick a different one."));
+        }
+        Ok(name)
+    }
+
     /// Get the file path for a profile by name.
     fn profile_path(&self, name: &str) -> PathBuf {
-        let safe_name = Self::sanitize_name(name);
-        self.profiles_dir.join(format!("{}.json", safe_name))
+        let name = Self::canonical_name(name);
+        let stem = if name == DEFAULT_PROFILE { "default" } else { &name };
+        self.profiles_dir.join(format!("{stem}.json"))
+    }
+
+    /// The profile that was active when the app last ran.
+    pub async fn last_active_profile(&self) -> String {
+        tokio::fs::read_to_string(self.profiles_dir.join(ACTIVE_PROFILE_FILENAME))
+            .await
+            .map(|name| Self::canonical_name(&name))
+            .ok()
+            .filter(|name| !name.is_empty())
+            .unwrap_or_else(|| DEFAULT_PROFILE.to_string())
+    }
+
+    /// Best-effort: losing this only means the next launch opens Default.
+    pub async fn remember_active_profile(&self, name: &str) {
+        let _ = tokio::fs::write(self.profiles_dir.join(ACTIVE_PROFILE_FILENAME), name).await;
+    }
+
+    /// Keep a copy of a profile file that could not be read before the user
+    /// explicitly saves over it.
+    pub async fn backup_unreadable(&self, name: &str) -> Result<(), String> {
+        let path = self.profile_path(name);
+        let mut backup = path.as_os_str().to_owned();
+        backup.push(".unreadable.bak");
+        tokio::fs::copy(&path, PathBuf::from(backup))
+            .await
+            .map(|_| ())
+            .map_err(|e| format!("Could not back up the unreadable profile '{name}': {e}"))
     }
 
     /// Whether a profile file exists on disk for `name`. Used by the
@@ -113,7 +184,7 @@ impl ProfileManager {
 
     /// Sibling backup path for a profile's pre-v2.1 file, derived from the
     /// profile's own path with a suffix naming the pre-migration milestone.
-    fn pre_migration_backup_path(profile_path: &std::path::Path) -> PathBuf {
+    fn pre_migration_backup_path(profile_path: &Path) -> PathBuf {
         let mut backup = profile_path.as_os_str().to_owned();
         backup.push(".pre-v2.1.bak");
         PathBuf::from(backup)
@@ -126,7 +197,7 @@ impl ProfileManager {
     /// propagated — a backup that fails is worse than no backup only if it
     /// also loses the profile, and it never does (this runs on the raw bytes
     /// already read from disk, not on migrated state).
-    async fn backup_pre_migration(path: &std::path::Path) {
+    async fn backup_pre_migration(path: &Path) {
         let backup_path = Self::pre_migration_backup_path(path);
         if backup_path.exists() {
             return;
@@ -134,15 +205,20 @@ impl ProfileManager {
         let _ = tokio::fs::copy(path, &backup_path).await;
     }
 
-    /// Save a profile to disk.
+    /// Save a profile to disk. Written to a sibling file and then renamed into
+    /// place, so quitting (or an emergency stop) mid-write can never leave a
+    /// truncated profile behind.
     pub async fn save_profile(&self, profile: &ProfileData) -> Result<(), String> {
         let path = self.profile_path(&profile.name);
         let json = serde_json::to_string_pretty(profile)
             .map_err(|e| format!("Failed to serialize profile: {}", e))?;
 
-        tokio::fs::write(&path, json)
-            .await
-            .map_err(|e| format!("Failed to write profile '{}': {}", profile.name, e))?;
+        let tmp = path.with_extension("json.tmp");
+        let written = match tokio::fs::write(&tmp, json).await {
+            Ok(()) => tokio::fs::rename(&tmp, &path).await,
+            Err(e) => Err(e),
+        };
+        written.map_err(|e| format!("Failed to write profile '{}': {}", profile.name, e))?;
 
         #[cfg(debug_assertions)]
         eprintln!(
@@ -227,12 +303,18 @@ impl ProfileManager {
                 continue;
             }
 
-            // Parse just enough to get the summary (lazy — avoids loading full macros).
+            // The file name is what load/delete resolve, so it is the name to
+            // show — a copied file still carries the original's inner name.
+            let Some(stem) = path.file_stem().and_then(|s| s.to_str()) else {
+                continue;
+            };
+            let name = Self::canonical_name(stem);
+
             match tokio::fs::read_to_string(&path).await {
                 Ok(json) => {
                     if let Ok(profile) = serde_json::from_str::<ProfileData>(&json) {
                         summaries.push(ProfileSummary {
-                            name: profile.name,
+                            name,
                             macro_count: profile.macros.len(),
                         });
                     }
@@ -243,30 +325,11 @@ impl ProfileManager {
 
         // Sort alphabetically, but "Default" always first.
         summaries.sort_by(|a, b| {
-            if a.name == "Default" {
-                std::cmp::Ordering::Less
-            } else if b.name == "Default" {
-                std::cmp::Ordering::Greater
-            } else {
-                a.name.cmp(&b.name)
-            }
+            let key = |p: &ProfileSummary| (p.name != DEFAULT_PROFILE, p.name.to_lowercase());
+            key(a).cmp(&key(b))
         });
 
         Ok(summaries)
-    }
-
-    /// Load the default profile, or create one if it doesn't exist.
-    /// Used at startup for automatic restoration (Task 5.3).
-    pub async fn load_or_create_default(&self) -> ProfileData {
-        match self.load_profile("Default").await {
-            Ok(profile) => profile,
-            Err(_) => {
-                let default = ProfileData::default();
-                // Best-effort save — don't fail startup if disk write fails.
-                let _ = self.save_profile(&default).await;
-                default
-            }
-        }
     }
 }
 
@@ -293,6 +356,39 @@ pub fn tcc_granted_flag_path(app_handle: &tauri::AppHandle) -> Option<PathBuf> {
         .map(|d| d.join(TCC_GRANTED_FLAG_FILENAME))
 }
 
+// ── Emergency-stop marker ──
+//
+// An emergency stop exits the process straight from the input hook, before the
+// StateActor can persist "everything off". This marker tells the next launch to
+// switch every macro off, so the macro the user just killed does not resume.
+
+static EMERGENCY_STOP_FLAG: OnceLock<PathBuf> = OnceLock::new();
+
+/// Resolve the marker path up front; the input hook has no app handle.
+/// Returns whether the previous session ended with an emergency stop.
+pub fn init_emergency_stop_flag(app_handle: &tauri::AppHandle) -> bool {
+    let Ok(dir) = app_handle.path().app_data_dir() else {
+        return false;
+    };
+    EMERGENCY_STOP_FLAG
+        .get_or_init(|| dir.join("emergency_stop.flag"))
+        .exists()
+}
+
+/// @safety-officer: call only after held inputs are released, so a slow disk
+/// can never delay that. Best-effort.
+pub fn write_emergency_stop_flag() {
+    if let Some(path) = EMERGENCY_STOP_FLAG.get() {
+        let _ = std::fs::write(path, b"1");
+    }
+}
+
+pub fn clear_emergency_stop_flag() {
+    if let Some(path) = EMERGENCY_STOP_FLAG.get() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Write the sentinel file. Best-effort; failures are silently dropped
 /// because the flag is advisory (TCC flag tampering is not a security
 /// boundary — see RESEARCH §Security Domain). Called on every successful
@@ -315,6 +411,63 @@ pub fn tcc_granted_flag_exists(app_handle: &tauri::AppHandle) -> bool {
 mod tests {
     use super::*;
     use crate::state::{ActionSequence, ActionStep, InputEvent, MouseButton};
+
+    fn temp_manager() -> ProfileManager {
+        let profiles_dir = std::env::temp_dir().join(format!("automux_test_{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&profiles_dir).unwrap();
+        ProfileManager { profiles_dir }
+    }
+
+    #[test]
+    fn profile_names_are_validated_and_canonical() {
+        let name = ProfileManager::validate_name;
+        assert_eq!(name(" DEFAULT ").unwrap(), DEFAULT_PROFILE);
+        assert_eq!(name("../My Farm!").unwrap(), "My Farm");
+        assert!(name("--").is_err());
+        assert!(name("nul").is_err());
+        assert!(name("COM1").is_err());
+        assert!(name("Combo").is_ok());
+        assert!(name(&"x".repeat(65)).is_err());
+    }
+
+    #[tokio::test]
+    async fn default_is_one_profile_and_listing_uses_file_names() {
+        let mgr = temp_manager();
+        for name in ["default", "Default", "beta", "Alpha"] {
+            let profile = ProfileData { name: name.to_string(), ..Default::default() };
+            mgr.save_profile(&profile).await.unwrap();
+        }
+        // A copied file still names the original inside.
+        std::fs::copy(mgr.profile_path("beta"), mgr.profiles_dir.join("Copy.json")).unwrap();
+
+        let names: Vec<String> =
+            mgr.list_profiles().await.unwrap().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Default", "Alpha", "beta", "Copy"]);
+        assert!(!mgr.profiles_dir.join("beta.json.tmp").exists());
+        std::fs::remove_dir_all(&mgr.profiles_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn active_profile_is_remembered() {
+        let mgr = temp_manager();
+        assert_eq!(mgr.last_active_profile().await, DEFAULT_PROFILE);
+        mgr.remember_active_profile("Farm").await;
+        assert_eq!(mgr.last_active_profile().await, "Farm");
+        assert!(mgr.list_profiles().await.unwrap().is_empty());
+        std::fs::remove_dir_all(&mgr.profiles_dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn unreadable_profile_is_backed_up_before_overwrite() {
+        let mgr = temp_manager();
+        std::fs::write(mgr.profile_path("Default"), "{ broken").unwrap();
+        mgr.backup_unreadable("Default").await.unwrap();
+        mgr.save_profile(&ProfileData::default()).await.unwrap();
+        let backup = mgr.profiles_dir.join("default.json.unreadable.bak");
+        assert_eq!(std::fs::read_to_string(backup).unwrap(), "{ broken");
+        assert!(mgr.load_profile("Default").await.is_ok());
+        std::fs::remove_dir_all(&mgr.profiles_dir).unwrap();
+    }
 
     /// @performance-tuner: Verify that a large config stays well under 60MB.
     /// 1000 macros with 5 steps each ≈ 200KB JSON. In-memory HashMap is ~400KB.

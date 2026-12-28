@@ -2,6 +2,38 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.1.0] - 2026-12-28
+
+### Changed
+- Changes are auto-saved to the profile in use, not always to Default, and that profile is reopened at the next launch.
+- After an emergency stop, all macros start switched off.
+- Macros never act on AutoMux itself; they wait until another app is in front.
+- Hotkeys are ignored while the engine is off, and match their modifiers exactly (Ctrl+F no longer fires on Ctrl+Shift+F).
+- Hotkeys must include a modifier. Macros saved with a bare key are switched off until they get a new one.
+- Macros scoped to different apps are no longer reported as conflicting.
+- Fonts come from the system; the app no longer contacts Google Fonts.
+
+### Fixed
+- macOS: Accessibility no longer shows "Granted" when only Input Monitoring is allowed, a state in which macOS silently discards every click and key press.
+- macOS: hotkeys and the emergency stop work as soon as Input Monitoring is allowed.
+- Windows: opening AutoMux twice brings the running copy forward instead of starting a second one.
+- Held keys and buttons are tracked where they are injected and released on emergency stop and on quit.
+- Holding a hotkey down no longer toggles its macro repeatedly.
+- Editing a macro with several actions no longer discards all but the first.
+- "Key Press" macros can no longer be created without choosing a key (they used to press "A").
+- Profiles are written atomically, and an unreadable profile is never overwritten without a backup.
+- Saving over or deleting a profile now asks first; the profile in use cannot be deleted.
+- Key recording stops when its form closes or the window loses focus.
+- Open edit forms keep focus while macros run.
+- macOS: the hotkey listener restarts itself if the system disables it.
+- Windows: injected keys carry scan codes and the extended-key flag; the permissions panel is hidden.
+
+### Added
+- Macros with several actions at once, each repeating or held down (for example, hold right click while left-clicking).
+- Numpad keys, F13–F20 and, on macOS, forward delete.
+- CI that runs the built app on macOS, Windows Server and Windows 11.
+- Engine and macro states in words, natural sorting, readable app names, a refresh button in the app picker, keyboard operation throughout, and stronger text contrast.
+
 ## [1.2.0] - 2026-06-02
 
 ### Added

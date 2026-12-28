@@ -1,0 +1,52 @@
+name: CI
+on:
+  push:
+    branches: ['**']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        # windows-latest is Windows Server; windows-11-arm is desktop Windows 11,
+        # which runs the same x64 build that is released.
+        platform: [macos-latest, windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.platform }}
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.platform == 'macos-latest' && 'aarch64-apple-darwin' || 'x86_64-pc-windows-msvc' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Show OS version
+        shell: bash
+        run: if [ "$RUNNER_OS" = macOS ]; then sw_vers; else cmd //c ver; fi
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8  # stable
+        with:
+          targets: ${{ env.CARGO_BUILD_TARGET }}
+
+      - run: npm ci
+      - run: npm run typecheck
+
+      - name: Unit tests
+        working-directory: src-tauri
+        run: cargo test --lib
+
+      - name: Build app
+        run: npx tauri build --debug --no-bundle --target ${{ env.CARGO_BUILD_TARGET }}
+
+      - name: End-to-end test
+        working-directory: src-tauri
+        shell: bash
+        run: |
+          export AUTOMUX_BIN="$PWD/target/$CARGO_BUILD_TARGET/debug/automux"
+          [ "$RUNNER_OS" = Windows ] && AUTOMUX_BIN="$(cygpath -w "$AUTOMUX_BIN.exe")"
+          cargo test --test e2e -- --ignored --nocapture

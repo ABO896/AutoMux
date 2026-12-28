@@ -1,12 +1,13 @@
 {
   "name": "automux",
-  "version": "2.0.1",
+  "version": "2.1.0",
   "description": "",
   "type": "module",
   "scripts": {
     "start": "vite",
     "dev": "vite",
     "build": "vite build",
+    "typecheck": "tsc --noEmit",
     "serve": "vite preview",
     "tauri": "tauri"
   },

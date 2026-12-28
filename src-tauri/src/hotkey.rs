@@ -8,6 +8,7 @@
 //! deliberately compiled with no `cfg(target_os)` gate.
 
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// macOS modifier mask: CGEventFlagShift (0x20000) | Control (0x40000) |
 /// Alternate (0x80000) | Command (0x100000). Values pinned by
@@ -43,6 +44,18 @@ pub fn matches(
     mask: u64,
 ) -> bool {
     binding_key == event_key && normalize(binding_mods, mask) == normalize(event_mods, mask)
+}
+
+/// True while a key-capture field in the UI is recording.
+static CAPTURE_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_capture_active(active: bool) {
+    CAPTURE_ACTIVE.store(active, Ordering::Relaxed);
+}
+
+/// Trigger hotkeys are ignored while this is true. The emergency stop is not.
+pub fn capture_active() -> bool {
+    CAPTURE_ACTIVE.load(Ordering::Relaxed)
 }
 
 // ── Trigger validation ────────────────────────────────────────────────────

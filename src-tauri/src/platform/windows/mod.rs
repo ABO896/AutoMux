@@ -9,7 +9,8 @@
 
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_TYPE, KEYBDINPUT, KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE,
+    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_TYPE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
     MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
 };
@@ -20,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThre
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::HWND;
 
-use super::{InputProvider, MouseButton, PlatformObserver};
+use super::{HeldInput, InputProvider, MouseButton, PlatformObserver, HELD_INPUTS, SELF_APP_ID};
 use std::collections::HashSet;
 use std::sync::Mutex;
 
@@ -41,44 +42,19 @@ pub struct WindowsHotkeyBinding {
     pub macro_id: Uuid,
 }
 
-static HELD_INPUTS: OnceLock<Mutex<HashSet<HeldInputKey>>> = OnceLock::new();
-
-fn get_held_inputs() -> &'static Mutex<HashSet<HeldInputKey>> {
-    HELD_INPUTS.get_or_init(|| Mutex::new(HashSet::new()))
-}
-
 pub struct WindowsInputProvider;
-
-/// Hashable key for the held inputs set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-enum HeldInputKey {
-    Key(u16),
-    Mouse(MouseButton),
-}
 
 impl WindowsInputProvider {
     pub fn new() -> Self {
         Self
     }
 
-
-
-    pub fn flush_all_held_inputs() {
-        let held: Vec<HeldInputKey> = {
-            let mut guard = get_held_inputs().lock().unwrap();
-            guard.drain().collect()
-        };
-
+    /// Send the matching "up" event, bypassing the held-input tracker.
+    pub(crate) fn release(input: HeldInput) {
         let provider = WindowsInputProvider::new();
-        for input in held {
-            match input {
-                HeldInputKey::Key(keycode) => {
-                    provider.send_key_event(keycode, false);
-                }
-                HeldInputKey::Mouse(button) => {
-                    provider.send_mouse_button(button, false);
-                }
-            }
+        match input {
+            HeldInput::Key(keycode) => provider.send_key_event(keycode, false),
+            HeldInput::Mouse(button) => provider.send_mouse_button(button, false),
         }
     }
 
@@ -88,13 +64,21 @@ impl WindowsInputProvider {
         if !is_down {
             flags |= KEYEVENTF_KEYUP;
         }
+        // Insert/Delete/Home/End/Page/Arrow keys share scan codes with the
+        // numpad (as Numpad / does with /); without this flag they arrive as
+        // their twins.
+        if matches!(keycode, 0x21..=0x28 | 0x2D | 0x2E | 0x6F) {
+            flags |= KEYEVENTF_EXTENDEDKEY;
+        }
+        // Many games read the scan code and ignore the virtual key.
+        let scan = unsafe { MapVirtualKeyW(u32::from(keycode), MAPVK_VK_TO_VSC) } as u16;
 
         let input = INPUT {
             r#type: INPUT_TYPE(1), // INPUT_KEYBOARD
             Anonymous: INPUT_0 {
                 ki: KEYBDINPUT {
                     wVk: windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY(keycode),
-                    wScan: 0,
+                    wScan: scan,
                     dwFlags: flags,
                     time: 0,
                     dwExtraInfo: 0,
@@ -194,53 +178,20 @@ impl WindowsInputProvider {
 
 impl InputProvider for WindowsInputProvider {
     fn flush_held_inputs(&self) {
-        Self::flush_all_held_inputs();
+        HELD_INPUTS.drain().into_iter().for_each(Self::release);
     }
 
     fn inject_key(&self, keycode: u16, is_down: bool) {
-        let key = HeldInputKey::Key(keycode);
-        {
-            // @safety-officer: SAFE-01 — silent skip on mutex failure instead of panic (D-08).
-            let Ok(mut guard) = get_held_inputs().lock() else {
-                #[cfg(debug_assertions)]
-                eprintln!("[WinInput] held_inputs lock failed — skipping injection");
-                return;
-            };
-            if is_down {
-                guard.insert(key);
-            } else {
-                guard.remove(&key);
-            }
+        if HELD_INPUTS.track(HeldInput::Key(keycode), is_down) {
+            self.send_key_event(keycode, is_down);
         }
-        self.send_key_event(keycode, is_down);
     }
 
     fn inject_mouse_click(&self, button: MouseButton, _x: f64, _y: f64) {
         // Note: For mouse clicks, we send button events at the current cursor
         // position. The x/y are available for future "click at coordinates" features.
-        let key = HeldInputKey::Mouse(button);
-        {
-            // @safety-officer: SAFE-01 — silent skip on mutex failure instead of panic (D-08).
-            let Ok(mut guard) = get_held_inputs().lock() else {
-                #[cfg(debug_assertions)]
-                eprintln!("[WinInput] held_inputs lock failed — skipping injection");
-                return;
-            };
-            // Click = press + release, so we don't track in registry.
-            // For sustained holds, the caller uses inject_key-style calls.
-            guard.insert(key);
-        }
-        self.send_mouse_button(button, true);
-        self.send_mouse_button(button, false);
-        {
-            // @safety-officer: SAFE-01 — silent skip on mutex failure instead of panic (D-08).
-            let Ok(mut guard) = get_held_inputs().lock() else {
-                #[cfg(debug_assertions)]
-                eprintln!("[WinInput] held_inputs lock failed — skipping injection");
-                return;
-            };
-            guard.remove(&key);
-        }
+        self.inject_mouse_button_raw(button, true);
+        self.inject_mouse_button_raw(button, false);
     }
 
     fn inject_mouse_move(&self, x: f64, y: f64) {
@@ -248,21 +199,9 @@ impl InputProvider for WindowsInputProvider {
     }
 
     fn inject_mouse_button_raw(&self, button: MouseButton, is_down: bool) {
-        let key = HeldInputKey::Mouse(button);
-        {
-            // @safety-officer: SAFE-01 — silent skip on mutex failure instead of panic (D-08).
-            let Ok(mut guard) = get_held_inputs().lock() else {
-                #[cfg(debug_assertions)]
-                eprintln!("[WinInput] held_inputs lock failed — skipping injection");
-                return;
-            };
-            if is_down {
-                guard.insert(key);
-            } else {
-                guard.remove(&key);
-            }
+        if HELD_INPUTS.track(HeldInput::Mouse(button), is_down) {
+            self.send_mouse_button(button, is_down);
         }
-        self.send_mouse_button(button, is_down);
     }
 }
 
@@ -294,8 +233,13 @@ unsafe fn get_app_name_from_hwnd(hwnd: HWND) -> Option<String> {
         return None;
     }
 
+    if process_id == std::process::id() {
+        return Some(SELF_APP_ID.to_string());
+    }
+
     let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, process_id).ok()?;
-    let mut buf = [0u16; 260];
+    // Longer than MAX_PATH: an app installed deeper than that must stay targetable.
+    let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
     // @safety-officer: MEM-01 — close the process handle on BOTH the success
     // and error paths of QueryFullProcessImageNameW. Holding the handle across
@@ -307,7 +251,7 @@ unsafe fn get_app_name_from_hwnd(hwnd: HWND) -> Option<String> {
         windows::core::PWSTR(buf.as_mut_ptr()),
         &mut len,
     );
-    unsafe { CloseHandle(handle); }
+    let _ = CloseHandle(handle);
     query_result.ok()?;
 
     Some(String::from_utf16_lossy(&buf[..len as usize]))
@@ -332,7 +276,7 @@ pub fn list_running_apps_impl() -> Result<Vec<crate::ipc::RunningApp>, String> {
             let mut title = [0u16; 512];
             let len = GetWindowTextW(hwnd, &mut title);
             if len > 0 {
-                if let Some(path) = get_app_name_from_hwnd(hwnd) {
+                if let Some(path) = get_app_name_from_hwnd(hwnd).filter(|id| id != SELF_APP_ID) {
                     let basename = std::path::Path::new(&path)
                         .file_name()
                         .and_then(|n| n.to_str())
@@ -356,7 +300,7 @@ pub fn list_running_apps_impl() -> Result<Vec<crate::ipc::RunningApp>, String> {
 
     let mut seen = HashMap::new();
     apps.retain(|app| seen.insert(app.identifier.clone(), ()).is_none());
-    apps.sort_by(|a, b| a.display_name.cmp(&b.display_name));
+    apps.sort_by_key(|app| app.display_name.to_lowercase());
     Ok(apps)
 }
 
@@ -378,6 +322,12 @@ impl PlatformObserver for WindowsPlatformObserver {
 
     fn start_observing(&mut self) {
         initialize_hook();
+
+        // The foreground hook only reports changes, so seed the current app.
+        #[cfg(target_os = "windows")]
+        if let Some(tx) = STATE_TX.get() {
+            let _ = tx.try_send(crate::state::Intent::ActiveAppChanged(self.get_active_app()));
+        }
 
         #[cfg(debug_assertions)]
         eprintln!("[WindowsObserver] start_observing — push-based mode initialized via hooks");
@@ -420,7 +370,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetMessageW, SetWindowsHookExW, TranslateMessage,
-    UnhookWindowsHookEx, HHOOK, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_SYSKEYDOWN,
+    UnhookWindowsHookEx, KBDLLHOOKSTRUCT, MSG, WH_KEYBOARD_LL, WM_KEYDOWN, WM_KEYUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP,
     EVENT_SYSTEM_FOREGROUND, WINEVENT_OUTOFCONTEXT,
 };
 
@@ -432,6 +383,10 @@ static STATE_TX: OnceLock<tokio::sync::mpsc::Sender<crate::state::Intent>> = Onc
 /// `reevaluate_all_macros` on every trigger_key mutation. This is the
 /// sole hotkey registry consulted on Windows (single source of truth).
 static HOTKEY_BINDINGS: OnceLock<Mutex<Vec<WindowsHotkeyBinding>>> = OnceLock::new();
+/// Keys currently held down, so auto-repeat can be told apart from a new press
+/// (the low-level hook has no repeat flag). A key-up lost to the secure desktop
+/// costs at most one ignored press.
+static PRESSED_KEYS: Mutex<Option<HashSet<u16>>> = Mutex::new(None);
 static HOOK_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_state_tx(tx: tokio::sync::mpsc::Sender<crate::state::Intent>) {
@@ -507,9 +462,13 @@ unsafe extern "system" fn hook_callback(ncode: i32, wparam: WPARAM, lparam: LPAR
         // CR-02: skip the emergency-stop check AND hotkey matching for
         // SendInput-injected events — mirrors the macOS CGEventTap's
         // LLMHF_INJECTED guard at platform/macos/observer.rs:279-281.
-        if (msg_id == WM_KEYDOWN || msg_id == WM_SYSKEYDOWN)
-            && !super::flags_indicate_injected(kb_struct.flags.0)
-        {
+        let injected = super::flags_indicate_injected(kb_struct.flags.0);
+        if (msg_id == WM_KEYUP || msg_id == WM_SYSKEYUP) && !injected {
+            if let Ok(mut pressed) = PRESSED_KEYS.lock() {
+                pressed.get_or_insert_default().remove(&(kb_struct.vkCode as u16));
+            }
+        }
+        if (msg_id == WM_KEYDOWN || msg_id == WM_SYSKEYDOWN) && !injected {
             let keycode = kb_struct.vkCode as u16;
 
             // Emergency stop check: Ctrl + Shift + Q
@@ -522,9 +481,10 @@ unsafe extern "system" fn hook_callback(ncode: i32, wparam: WPARAM, lparam: LPAR
                 if let Some(tx) = STATE_TX.get() {
                     let _ = tx.try_send(crate::state::Intent::TriggerEmergencyStop);
                 }
-                // RELY-03: Synchronous flush before exit — matches macOS inline-flush approach.
-                // Best-effort: exit regardless of individual event send failures (D-10).
-                WindowsInputProvider::flush_all_held_inputs();
+                // RELY-03: stop injecting, release everything held, and leave a
+                // marker so relaunching does not resume the macros.
+                super::release_all_before_exit(WindowsInputProvider::release);
+                crate::persistence::write_emergency_stop_flag();
                 std::process::exit(1);
             }
 
@@ -535,10 +495,23 @@ unsafe extern "system" fn hook_callback(ncode: i32, wparam: WPARAM, lparam: LPAR
             // `platform/macos/observer.rs`). The mod_mask is synthesized at
             // keypress time via `build_mod_mask()` so e.g. `Ctrl+Shift+F5`
             // only matches when both modifiers are held.
+            // A held trigger auto-repeats; only its first press may toggle.
+            let is_repeat = PRESSED_KEYS
+                .lock()
+                .is_ok_and(|mut pressed| !pressed.get_or_insert_default().insert(keycode));
+            if is_repeat {
+                return CallNextHookEx(None, ncode, wparam, lparam);
+            }
             if let Ok(bindings) = get_hotkey_bindings().try_lock() {
                 let mod_mask = build_mod_mask();
                 for binding in bindings.iter() {
-                    if binding.keycode == keycode && binding.modifiers == mod_mask {
+                    if crate::hotkey::matches(
+                        binding.keycode,
+                        binding.modifiers,
+                        keycode,
+                        mod_mask,
+                        crate::hotkey::WIN_MASK,
+                    ) {
                         if let Some(tx) = STATE_TX.get() {
                             let _ = tx.try_send(crate::state::Intent::ToggleMacroHotkey(
                                 binding.macro_id,
@@ -636,6 +609,68 @@ pub fn initialize_hook() -> bool {
 #[cfg(test)]
 #[cfg(target_os = "windows")]
 mod tests {
+    use super::*;
+    use crate::state::Intent;
+
+    fn key_is_down(vk: u16) -> bool {
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        (unsafe { GetAsyncKeyState(i32::from(vk)) } as u16 & 0x8000) != 0
+    }
+
+    /// Feed the hook what Windows sends for a physical key.
+    fn physical_key(vk: u16, message: u32) {
+        let event = KBDLLHOOKSTRUCT { vkCode: u32::from(vk), ..Default::default() };
+        let lparam = LPARAM(&event as *const _ as isize);
+        unsafe { hook_callback(0, WPARAM(message as usize), lparam) };
+    }
+
+    /// Runs against the real OS key state. One test, because that state and the
+    /// hook's registries are shared by the whole process.
+    #[test]
+    fn injection_and_hotkeys_against_real_windows() {
+        const F: u16 = 0x46;
+        const F22: u16 = 0x85;
+        const CTRL: u16 = 0x11;
+        const SHIFT: u16 = 0x10;
+        let input = WindowsInputProvider::new();
+
+        // Held keys really go down, and a flush really releases them.
+        input.inject_key(F22, true);
+        assert!(key_is_down(F22), "SendInput did not reach Windows");
+        input.flush_held_inputs();
+        assert!(!key_is_down(F22), "flush left the key held");
+
+        let (tx, mut rx) = tokio::sync::mpsc::channel(8);
+        set_state_tx(tx);
+        let macro_id = Uuid::new_v4();
+        update_hotkey_bindings(vec![WindowsHotkeyBinding { keycode: F, modifiers: 0x2, macro_id }]);
+        let mut toggled = || matches!(rx.try_recv(), Ok(Intent::ToggleMacroHotkey(id)) if id == macro_id);
+
+        physical_key(F, WM_KEYDOWN);
+        assert!(!toggled(), "fired without its modifier");
+        physical_key(F, WM_KEYUP);
+
+        input.inject_key(CTRL, true);
+        assert!(key_is_down(CTRL));
+        physical_key(F, WM_KEYDOWN);
+        assert!(toggled(), "Ctrl+F did not fire");
+        physical_key(F, WM_KEYDOWN);
+        assert!(!toggled(), "auto-repeat fired again");
+        physical_key(F, WM_KEYUP);
+        physical_key(F, WM_KEYDOWN);
+        assert!(toggled(), "second press did not fire");
+        physical_key(F, WM_KEYUP);
+
+        input.inject_key(SHIFT, true);
+        assert!(key_is_down(SHIFT));
+        physical_key(F, WM_KEYDOWN);
+        assert!(!toggled(), "Ctrl+Shift+F fired the Ctrl+F hotkey");
+        physical_key(F, WM_KEYUP);
+        input.flush_held_inputs();
+
+        assert!(list_running_apps_impl().is_ok());
+    }
+
     /// UX-13: Pin the Windows MOD_* bit values so the frontend/backend
     /// bit layout cannot silently drift. The frontend's `computeModifiers`
     /// sends these exact bit values in `trigger_modifiers`; the Windows

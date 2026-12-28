@@ -20,6 +20,15 @@ pub fn get_action_drop_count() -> u64 {
     ACTION_DROP_COUNT.load(std::sync::atomic::Ordering::Relaxed)
 }
 
+/// Shortest and longest repeat interval. The upper bound also keeps timer
+/// arithmetic from overflowing, which would take the whole scheduler down.
+pub const MIN_INTERVAL_MS: u64 = 5;
+pub const MAX_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
+
+pub fn clamp_interval_ms(ms: u64) -> u64 {
+    ms.clamp(MIN_INTERVAL_MS, MAX_INTERVAL_MS)
+}
+
 // ── Scheduler Intents ────────────────────────────────────────────
 
 pub enum SchedulerIntent {
@@ -78,7 +87,7 @@ struct IntervalTask {
 
 impl IntervalTask {
     fn new(step_id: StepId, input: InputEvent, interval_ms: u64) -> Self {
-        let interval = Duration::from_millis(interval_ms.max(5));
+        let interval = Duration::from_millis(clamp_interval_ms(interval_ms));
         Self {
             step_id,
             input,
@@ -239,11 +248,20 @@ impl Scheduler {
                 };
                 if let Some(task) = self.interval_tasks.get_mut(&step_id) {
                     let old_fire = task.next_fire;
-                    task.interval = Duration::from_millis(new_ms.max(5));
+                    task.interval = Duration::from_millis(clamp_interval_ms(new_ms));
                     task.next_fire = Instant::now() + task.interval;
                     let new_fire = task.next_fire;
                     self.remove_from_timeline(&step_id, old_fire);
                     self.timeline.entry(new_fire).or_default().push(step_id);
+                }
+                // Keep the recorded config in step, or the next StartMacro for
+                // this macro looks like a change and restarts all its timers.
+                if let Some(ActionStep::InterleavedInterval { interval_ms, .. }) = self
+                    .running_configs
+                    .get_mut(&macro_id)
+                    .and_then(|config| config.steps.get_mut(step_index))
+                {
+                    *interval_ms = new_ms;
                 }
             }
         }
@@ -454,6 +472,53 @@ impl Scheduler {
 mod tests {
     use super::*;
     use crate::state::{ActionSequence, ActionStep, InputEvent, MacroConfig, MouseButton};
+
+    #[tokio::test]
+    async fn extreme_intervals_are_clamped_without_panicking() {
+        let step_id = StepId { macro_id: Uuid::new_v4(), step_index: 0 };
+        let input = InputEvent::Key(3);
+        assert_eq!(IntervalTask::new(step_id, input, 0).interval.as_millis(), 5);
+        let mut task = IntervalTask::new(step_id, input, u64::MAX);
+        task.advance();
+        assert_eq!(task.interval, Duration::from_millis(MAX_INTERVAL_MS));
+    }
+
+    /// A live interval edit must not make the next StartMacro look like a
+    /// config change, which would restart every timer of the macro.
+    #[tokio::test]
+    async fn live_interval_edit_does_not_restart_macro() {
+        let (_intent_tx, intent_rx) = mpsc::channel(1);
+        let (action_tx, _action_rx) = mpsc::channel(8);
+        let mut scheduler = Scheduler::new(intent_rx, action_tx);
+        let mut config = MacroConfig {
+            id: Uuid::new_v4(),
+            name: "m".into(),
+            interval_ms: 100,
+            enabled: true,
+            target_app: None,
+            trigger_key: None,
+            trigger_modifiers: 0,
+            trigger_mode: crate::state::TriggerMode::Pulse,
+            legacy_trigger_key: None,
+            sequence: ActionSequence {
+                steps: vec![ActionStep::InterleavedInterval {
+                    input: InputEvent::Key(3),
+                    interval_ms: 1000,
+                }],
+            },
+        };
+        scheduler.start_macro(config.clone()).await;
+        scheduler
+            .handle_intent(SchedulerIntent::UpdateInterval(config.id, 0, 2000))
+            .await;
+        let before = scheduler.timeline.keys().copied().collect::<Vec<_>>();
+
+        config.sequence.steps =
+            vec![ActionStep::InterleavedInterval { input: InputEvent::Key(3), interval_ms: 2000 }];
+        tokio::time::sleep(Duration::from_millis(2)).await;
+        scheduler.start_macro(config).await;
+        assert_eq!(before, scheduler.timeline.keys().copied().collect::<Vec<_>>());
+    }
 
     /// Stress test: simulates a Minecraft AFK farm for 2 seconds.
     /// - Hold Right-Click (sustained)

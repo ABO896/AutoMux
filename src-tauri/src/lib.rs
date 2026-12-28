@@ -18,7 +18,21 @@ use platform::PlatformObserver;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    // Two copies would both react to every hotkey and overwrite each other's
+    // profile. macOS already refuses to open a second one. Must be registered
+    // first, so a second copy exits before it sets anything up.
+    #[cfg(target_os = "windows")]
+    let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+    }));
+
+    builder
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             let (state_tx, state_rx) = mpsc::channel::<Intent>(100);
@@ -31,18 +45,11 @@ pub fn run() {
             app.manage(profile_mgr.clone());
 
             // ── Startup Restoration (RELY-04) ──
-            // Send a single LoadProfile intent — the StateActor handles the bracketed
-            // batch load, suppressing per-macro auto-saves (Pitfall 2: no N-write storm).
-            let startup_tx = state_tx.clone();
-            tauri::async_runtime::spawn(async move {
-                #[cfg(debug_assertions)]
-                eprintln!("[Startup] Dispatching LoadProfile(\"default\") intent");
-                // CR-06: Use oneshot channel — result is silently dropped on startup.
-                let (tx, _rx) = tokio::sync::oneshot::channel();
-                let _ = startup_tx
-                    .send(Intent::LoadProfile("default".to_string(), tx))
-                    .await;
-            });
+            // The first intent queued, so the UI's initial get_state sees the result.
+            let after_emergency_stop = persistence::init_emergency_stop_flag(app.handle());
+            state_tx
+                .try_send(Intent::RestoreSession { after_emergency_stop })
+                .map_err(|e| e.to_string())?;
 
             // Spawn Scheduler (single async task — no per-macro spawns)
             let scheduler = Scheduler::new(sched_rx, action_tx);
@@ -68,6 +75,7 @@ pub fn run() {
                 platform::macos::observer::set_state_tx(state_tx);
                 let mut observer = MacPlatformObserver::new();
                 observer.start_observing();
+                platform::macos::observer::spawn_tap_watchdog();
                 // Observer is owned by Tauri managed state for full app lifetime (SAFE-02).
                 app.manage(observer);
             }
@@ -91,6 +99,7 @@ pub fn run() {
             ipc::bind_hotkey,
             ipc::unbind_hotkey,
             ipc::toggle_engine,
+            ipc::set_capture_active,
             ipc::request_accessibility,
             ipc::check_accessibility,
             ipc::set_macro_sequence,
@@ -107,6 +116,15 @@ pub fn run() {
             #[cfg(debug_assertions)]
             ipc::get_debug_action_drop_count,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while running tauri application")
+        .run(|_app, event| {
+            // Quitting while a Hold macro runs must not leave its key held down.
+            if let tauri::RunEvent::Exit = event {
+                #[cfg(target_os = "macos")]
+                platform::release_all_before_exit(platform::macos::MacInputProvider::release);
+                #[cfg(target_os = "windows")]
+                platform::release_all_before_exit(platform::windows::WindowsInputProvider::release);
+            }
+        });
 }
