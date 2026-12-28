@@ -1286,7 +1286,7 @@ mod tests {
         let mut mac = make_macro(Uuid::new_v4(), "fast", None, 0, sequence);
         mac.interval_ms = 1;
         sanitize_macro(&mut mac);
-        assert_eq!(mac.interval_ms, 50);
+        assert_eq!(mac.interval_ms, 20);
         let intervals: Vec<u64> = mac
             .sequence
             .steps
@@ -1296,7 +1296,7 @@ mod tests {
                 ActionStep::SustainedHold { .. } => None,
             })
             .collect();
-        assert_eq!(intervals, [50, 75]);
+        assert_eq!(intervals, [20, 75]);
     }
 
     /// Neither a global macro nor one explicitly targeting AutoMux may act on it.

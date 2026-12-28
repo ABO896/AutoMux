@@ -18,6 +18,7 @@ All notable changes to this project will be documented in this file.
 - Cmd/Ctrl+N for a new macro, Cmd/Ctrl+, for settings.
 
 ### Changed
+- The shortest repeat interval is 20 ms (50 per second), down from 50 ms.
 - New interface: one page instead of a sidebar, macros described in plain words, and a strip under each macro that shows its real rhythm.
 - A name is optional when creating a macro.
 - Hotkeys no longer reach the app in front. On macOS this needs Accessibility to be allowed.

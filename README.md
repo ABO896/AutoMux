@@ -20,7 +20,7 @@
 ## ✨ Features
 
 - **Clicks and keys** — left, right or middle click, or any key, repeated or held down. One macro can do several at once, such as holding right click while left-clicking.
-- **Speed your way** — up to 20 times a second, set as clicks per second or milliseconds.
+- **Speed your way** — up to 50 times a second, set as clicks per second or milliseconds.
 - **Options** — random timing, double-click, a fixed spot on the screen, and stopping by itself after a count or a time.
 - **Live numbers** — see the real rate and count of every running macro.
 - **Hotkeys** — one per macro, plus one that switches everything on and off. They are not passed on to the app in front, and two macros cannot claim the same one.

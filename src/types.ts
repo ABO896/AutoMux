@@ -93,7 +93,7 @@ export interface UpdateInfo {
 
 // ── Limits, mirrored from src-tauri/src/scheduler/mod.rs ────────
 
-export const MIN_INTERVAL_MS = 50;
+export const MIN_INTERVAL_MS = 20;
 export const MAX_INTERVAL_MS = 24 * 60 * 60 * 1000;
 export const MAX_JITTER_PERCENT = 50;
 

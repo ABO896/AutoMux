@@ -148,7 +148,13 @@ const MacroForm: Component<MacroFormProps> = (props) => {
   function handleRateInput(index: number, text: string) {
     const value = Number(text);
     const ms = unit() === "ms" ? value : Math.round(1000 / value);
-    const usable = text.trim() !== "" && Number.isInteger(ms) && ms >= MIN_INTERVAL_MS && ms <= MAX_INTERVAL_MS;
+    const usable =
+      text.trim() !== "" &&
+      Number.isInteger(ms) &&
+      ms >= MIN_INTERVAL_MS &&
+      ms <= MAX_INTERVAL_MS &&
+      // Just above the limit still rounds to an allowed number of milliseconds.
+      (unit() === "ms" || value <= MAX_CPS);
     setForm("steps", index, { text, ms: usable ? ms : null });
   }
 

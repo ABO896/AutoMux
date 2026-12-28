@@ -22,7 +22,7 @@ pub fn get_action_drop_count() -> u64 {
 
 /// Shortest and longest repeat interval. The upper bound also keeps timer
 /// arithmetic from overflowing, which would take the whole scheduler down.
-pub const MIN_INTERVAL_MS: u64 = 50;
+pub const MIN_INTERVAL_MS: u64 = 20;
 pub const MAX_INTERVAL_MS: u64 = 24 * 60 * 60 * 1000;
 
 pub fn clamp_interval_ms(ms: u64) -> u64 {
@@ -510,7 +510,7 @@ mod tests {
     async fn extreme_intervals_are_clamped_without_panicking() {
         let step_id = StepId { macro_id: Uuid::new_v4(), step_index: 0 };
         let input = InputEvent::Key(3);
-        assert_eq!(IntervalTask::new(step_id, input, 0, 0).interval.as_millis(), 50);
+        assert_eq!(IntervalTask::new(step_id, input, 0, 0).interval.as_millis(), 20);
         let mut task = IntervalTask::new(step_id, input, u64::MAX, 0);
         task.advance();
         assert_eq!(task.interval, Duration::from_millis(MAX_INTERVAL_MS));
@@ -676,21 +676,20 @@ mod tests {
         );
     }
 
-    /// Sub-millisecond jitter audit.
-    /// Fires a 10ms interval for 200ms and measures the stddev of gaps.
+    /// The fastest macro has to fire at its full rate, with even gaps.
     #[tokio::test]
-    async fn jitter_audit_50ms_interval() {
+    async fn jitter_audit_at_the_shortest_interval() {
         // Shared CI machines can wake even a bare OS sleep tens of milliseconds
         // late. Measure that alongside, and fail only if the scheduler is worse
         // than the machine it runs on in every attempt.
         let mut results = Vec::new();
         for _ in 0..5 {
             let baseline = std::thread::spawn(worst_sleep_lateness_us);
-            let (fires, stddev) = measure_50ms_jitter().await;
+            let (fires, stddev) = measure_jitter().await;
             let baseline = baseline.join().unwrap();
             eprintln!("[Jitter Audit] worst OS sleep lateness={baseline:.0}µs");
             let result = (fires, stddev, baseline);
-            let smooth = fires >= 9 && stddev < 5000.0;
+            let smooth = fires >= 23 && stddev < 3000.0;
             if smooth || (baseline > 10_000.0 && stddev < baseline) {
                 return;
             }
@@ -700,17 +699,18 @@ mod tests {
     }
 
     fn worst_sleep_lateness_us() -> f64 {
-        (0..10)
+        let wait = Duration::from_millis(MIN_INTERVAL_MS);
+        (0..25)
             .map(|_| {
                 let start = Instant::now();
-                std::thread::sleep(Duration::from_millis(50));
-                (start.elapsed().as_micros() as f64) - 50_000.0
+                std::thread::sleep(wait);
+                (start.elapsed() - wait).as_micros() as f64
             })
             .fold(0.0, f64::max)
     }
 
-    /// Run a 50 ms macro for 500 ms; returns (fires, stddev of the gaps in µs).
-    async fn measure_50ms_jitter() -> (usize, f64) {
+    /// Run the fastest macro for 500 ms (25 fires); returns (fires, stddev of the gaps in µs).
+    async fn measure_jitter() -> (usize, f64) {
         let (intent_tx, intent_rx) = mpsc::channel::<SchedulerIntent>(100);
         let (action_tx, mut action_rx) = mpsc::channel::<ActionReady>(256);
 
@@ -723,7 +723,7 @@ mod tests {
         let config = MacroConfig {
             id: macro_id,
             name: "Jitter Test".into(),
-            interval_ms: 50,
+            interval_ms: MIN_INTERVAL_MS,
             enabled: true,
             target_app: None,
             trigger_key: None,
@@ -734,7 +734,7 @@ mod tests {
             sequence: ActionSequence {
                 steps: vec![ActionStep::InterleavedInterval {
                     input: InputEvent::Key(0), // A key
-                    interval_ms: 50,
+                    interval_ms: MIN_INTERVAL_MS,
                 }],
             },
         };
@@ -777,7 +777,7 @@ mod tests {
         let stddev = variance.sqrt();
 
         eprintln!(
-            "[Jitter Audit] samples={}, mean_gap={:.0}µs, stddev={:.0}µs, target=50000µs",
+            "[Jitter Audit] samples={}, mean_gap={:.0}µs, stddev={:.0}µs",
             gaps.len(),
             mean,
             stddev

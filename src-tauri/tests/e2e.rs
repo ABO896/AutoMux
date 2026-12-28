@@ -19,7 +19,7 @@ fn wait_for(what: &str, mut condition: impl FnMut() -> bool) {
     eprintln!("ok: {what}");
 }
 
-/// One enabled macro that holds `hold` and presses `tap` every 50 ms, and one that
+/// One enabled macro that holds `hold` and presses `tap` every 20 ms, and one that
 /// presses `limited` five times and then has to switch itself off.
 fn seed_profile(data_dir: &Path, hold: u16, tap: u16, limited: u16, trigger: (u16, u64)) {
     let profiles = data_dir.join("profiles");
@@ -33,7 +33,7 @@ fn seed_profile(data_dir: &Path, hold: u16, tap: u16, limited: u16, trigger: (u1
                 "trigger_key": trigger.0, "trigger_modifiers": trigger.1, "trigger_mode": "Pulse",
                 "sequence": { "steps": [
                     { "SustainedHold": { "input": { "Key": hold } } },
-                    { "InterleavedInterval": { "input": { "Key": tap }, "interval_ms": 50 } },
+                    { "InterleavedInterval": { "input": { "Key": tap }, "interval_ms": 20 } },
                 ] },
             },
             LIMITED_ID: {
@@ -131,9 +131,9 @@ fn macro_runs_toggles_and_emergency_stops() {
     let before = presses();
     std::thread::sleep(Duration::from_secs(2));
     let count = presses() - before;
-    eprintln!("repeating key pressed {count} times in 2 s (expected about 40)");
+    eprintln!("repeating key pressed {count} times in 2 s (expected about 100)");
     // Lenient at the low end: CI Macs wake timers late.
-    assert!((20..=45).contains(&count));
+    assert!((40..=110).contains(&count));
 
     assert!(
         press(F18, CGEventFlags::CGEventFlagControl | CGEventFlags::CGEventFlagShift),
@@ -205,8 +205,8 @@ fn macro_runs_single_instance_and_releases_on_quit() {
         count += u32::from(state(F24) & 1);
         std::thread::yield_now();
     }
-    eprintln!("repeating key pressed {count} times in 2 s (expected about 40)");
-    assert!((35..=45).contains(&count));
+    eprintln!("repeating key pressed {count} times in 2 s (expected about 100)");
+    assert!((85..=110).contains(&count));
 
     let mut second = App(app_command().spawn().unwrap());
     wait_for("a second copy exits", || second.0.try_wait().unwrap().is_some());

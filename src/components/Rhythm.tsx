@@ -4,8 +4,9 @@ import type { ActionStep } from "../types";
 
 // The strip works like a chart recorder: time runs at one fixed speed for every
 // macro, so the ticks are exactly as far apart as the clicks are in time.
-const PX_PER_MS = 0.08;
-const TICK = 2;
+// Fast enough that the shortest interval (20 ms, 3 px) still shows its ticks.
+const PX_PER_MS = 0.15;
+const TICK = 1.5;
 const LONGEST_GAP = 640;
 // Fixed "random" offsets from -1 to 1: enough to look uneven, and stable.
 const UNEVEN = [0.3, -0.8, 0.6, -0.2, 0.9, -0.5, 0.1, -1, 0.7, -0.4, 1, -0.6];
