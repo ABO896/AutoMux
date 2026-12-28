@@ -288,14 +288,12 @@ pub async fn toggle_engine(state: State<'_, StateManager>) -> Result<(), String>
 pub async fn request_accessibility(app_handle: tauri::AppHandle) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
-        use crate::platform::macos::{
-            check_accessibility_permissions, request_permission, Permission,
-        };
+        use crate::platform::macos::{check_control, request_permission, Control, Permission};
         // Never reset an entry that works.
-        if !check_accessibility_permissions(false) {
+        if check_control() != Control::Everything {
             request_permission(Permission::Accessibility, &app_handle.config().identifier);
         }
-        Ok(check_accessibility_permissions(false))
+        Ok(check_control() == Control::Everything)
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -335,7 +333,8 @@ pub async fn request_input_monitoring(app_handle: tauri::AppHandle) -> Result<bo
 pub async fn check_accessibility(app_handle: tauri::AppHandle) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
-        let granted = crate::platform::macos::check_accessibility_permissions(false);
+        use crate::platform::macos::{check_control, Control};
+        let granted = check_control() == Control::Everything;
         if granted {
             crate::platform::macos::observer::initialize_tap();
             crate::persistence::write_tcc_granted_flag(&app_handle);
@@ -347,6 +346,29 @@ pub async fn check_accessibility(app_handle: tauri::AppHandle) -> Result<bool, S
         let _ = app_handle;
         Ok(true)
     }
+}
+
+/// What the permission hints have to say on this version of macOS.
+#[derive(serde::Serialize)]
+pub struct AccessibilityDetails {
+    /// The permission is on the page "System & App Protection Override".
+    override_page: bool,
+    /// Only some apps are allowed, which is not enough.
+    some_apps: bool,
+}
+
+#[command]
+pub async fn get_accessibility_details() -> Result<AccessibilityDetails, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::platform::macos::{check_control, has_override_page, Control};
+        Ok(AccessibilityDetails {
+            override_page: has_override_page(),
+            some_apps: check_control() == Control::SomeApps,
+        })
+    }
+    #[cfg(not(target_os = "macos"))]
+    Ok(AccessibilityDetails { override_page: false, some_apps: false })
 }
 
 /// Returns true if the was-ever-granted TCC flag exists. Used by the

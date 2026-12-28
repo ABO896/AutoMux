@@ -21,6 +21,7 @@ All notable changes to this project will be documented in this file.
 - The shortest repeat interval is 20 ms (50 per second), down from 50 ms.
 - New interface: one page instead of a sidebar, macros described in plain words, and a strip under each macro that shows its real rhythm.
 - A name is optional when creating a macro.
+- macOS 27.3 and later: AutoMux calls the permission by its new name, System & App Protection Override, and tells you what to press there. It no longer counts as allowed when it covers only some apps.
 - Hotkeys no longer reach the app in front. On macOS this needs Accessibility to be allowed.
 - macOS builds are signed with a fixed certificate, so that later updates can keep the permissions you gave.
 

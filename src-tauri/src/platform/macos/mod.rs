@@ -8,6 +8,10 @@ use core_graphics::event::{
     CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
     CallbackResult,
 };
+use core_foundation::base::TCFType;
+use core_foundation::boolean::CFBoolean;
+use core_foundation::dictionary::CFDictionary;
+use core_foundation::string::{CFString, CFStringRef};
 use std::ffi::c_void;
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -75,51 +79,75 @@ pub(crate) fn can_filter_events() -> bool {
     can_create_tap(CGEventTapOptions::Default)
 }
 
-/// Check whether this process may inject input (Accessibility).
-///
-/// - `prompt = false`: silent check, returns current status.
-/// - `prompt = true`: shows the macOS system dialog asking the user to
-///   grant Accessibility access in System Settings if not already trusted.
-///
-/// Only an active tap needs Accessibility. A listen-only one also succeeds with
-/// just Input Monitoring, while macOS silently discards everything we inject.
-pub fn check_accessibility_permissions(prompt: bool) -> bool {
-    if !prompt {
-        // Each of these can keep saying "no" for a while after a grant; none
-        // says "yes" with only Input Monitoring.
-        return can_create_tap(CGEventTapOptions::Default)
-            || unsafe { CGPreflightPostEventAccess() || AXIsProcessTrusted() != 0 };
+/// What macOS lets this process control.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Control {
+    Nothing,
+    /// Only apps the user picked (macOS 27.3 and later). Whether injected input
+    /// arrives anywhere is then undocumented, so this never counts as granted.
+    SomeApps,
+    Everything,
+}
+
+/// The names of the per-app access check, or `None` before macOS 27.3. Looked up
+/// at run time, because linking to them would stop older systems from launching us.
+fn per_app_check() -> Option<(CFStringRef, CFStringRef)> {
+    extern "C" {
+        fn dlsym(handle: *mut c_void, symbol: *const std::ffi::c_char) -> *mut c_void;
     }
+    const RTLD_DEFAULT: *mut c_void = -2isize as *mut c_void;
+    let constant = |name: &std::ffi::CStr| unsafe {
+        let address = dlsym(RTLD_DEFAULT, name.as_ptr()) as *const CFStringRef;
+        (!address.is_null()).then(|| *address)
+    };
+    Some((
+        constant(c"kAXTrustedCheckOptionTargetBundleIdentifier")?,
+        constant(c"kAXTrustedCheckTargetAllApplications")?,
+    ))
+}
 
-    unsafe {
-        // Build CFDictionary { "AXTrustedCheckOptionPrompt": kCFBooleanTrue }
-        let key_cstr = std::ffi::CString::new("AXTrustedCheckOptionPrompt").unwrap();
-        let key = core_foundation_sys::string::CFStringCreateWithCString(
-            core_foundation_sys::base::kCFAllocatorDefault,
-            key_cstr.as_ptr(),
-            core_foundation_sys::string::kCFStringEncodingUTF8,
-        );
+/// macOS 27.3 moved this permission from "Accessibility", which is now for
+/// assistive apps only, to a page called "System & App Protection Override".
+pub fn has_override_page() -> bool {
+    per_app_check().is_some()
+}
 
-        let value = core_foundation_sys::number::kCFBooleanTrue;
+/// Whether this process may control every app, optionally asking for that.
+fn is_trusted_for_everything(prompt: bool) -> bool {
+    let mut options = vec![(
+        CFString::from_static_string("AXTrustedCheckOptionPrompt"),
+        CFBoolean::from(prompt).as_CFType(),
+    )];
+    if let Some((target, all_apps)) = per_app_check() {
+        // SAFETY: constants of a framework that is never unloaded.
+        let (target, all_apps) = unsafe {
+            (CFString::wrap_under_get_rule(target), CFString::wrap_under_get_rule(all_apps))
+        };
+        options.push((target, all_apps.as_CFType()));
+    }
+    let options = CFDictionary::from_CFType_pairs(&options);
+    unsafe { AXIsProcessTrustedWithOptions(options.as_concrete_TypeRef().cast()) != 0 }
+}
 
-        let keys = [key as *const c_void];
-        let values = [value as *const c_void];
-
-        let dict = core_foundation_sys::dictionary::CFDictionaryCreate(
-            core_foundation_sys::base::kCFAllocatorDefault,
-            keys.as_ptr(),
-            values.as_ptr(),
-            1,
-            &core_foundation_sys::dictionary::kCFTypeDictionaryKeyCallBacks,
-            &core_foundation_sys::dictionary::kCFTypeDictionaryValueCallBacks,
-        );
-
-        let result = AXIsProcessTrustedWithOptions(dict as *const c_void);
-
-        core_foundation_sys::base::CFRelease(dict as *const c_void);
-        core_foundation_sys::base::CFRelease(key as *const c_void);
-
-        result != 0
+/// Check what this process may inject input into, without asking for anything.
+///
+/// Only an active tap needs this permission. A listen-only one also succeeds with
+/// just Input Monitoring, while macOS silently discards everything we inject.
+pub fn check_control() -> Control {
+    if is_trusted_for_everything(false) {
+        return Control::Everything;
+    }
+    let trusted = unsafe { AXIsProcessTrusted() != 0 };
+    if trusted && has_override_page() {
+        // True as soon as one app is allowed.
+        return Control::SomeApps;
+    }
+    // Each of these can keep saying "no" for a while after a grant; none says
+    // "yes" with only Input Monitoring.
+    if trusted || can_filter_events() || unsafe { CGPreflightPostEventAccess() } {
+        Control::Everything
+    } else {
+        Control::Nothing
     }
 }
 
@@ -150,17 +178,20 @@ pub fn request_permission(permission: Permission, bundle_id: &str) {
         Permission::Accessibility => ("Accessibility", "Privacy_Accessibility"),
         Permission::InputMonitoring => ("ListenEvent", "Privacy_ListenEvent"),
     };
-    if !RESET_DONE[permission as usize].swap(true, Ordering::SeqCst) {
+    // Access to some apps is a working entry with choices worth keeping.
+    let keep = matches!(permission, Permission::Accessibility)
+        && check_control() == Control::SomeApps;
+    if !keep && !RESET_DONE[permission as usize].swap(true, Ordering::SeqCst) {
         match Command::new("/usr/bin/tccutil").args(["reset", service, bundle_id]).output() {
             Ok(out) if out.status.success() => {}
             Ok(out) => eprintln!("[Permissions] {}", String::from_utf8_lossy(&out.stderr)),
             Err(e) => eprintln!("[Permissions] tccutil failed: {e}"),
         }
     }
-    // Adds AutoMux to the list, switched off.
+    // Adds AutoMux to the list, or on macOS 27.3 to "Recently Requested" under "+".
     match permission {
         Permission::Accessibility => {
-            check_accessibility_permissions(true);
+            is_trusted_for_everything(true);
         }
         Permission::InputMonitoring => {
             unsafe { CGRequestListenEventAccess() };

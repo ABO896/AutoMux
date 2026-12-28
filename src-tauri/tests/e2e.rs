@@ -90,7 +90,8 @@ fn macro_runs_toggles_and_emergency_stops() {
     const F20: u16 = 90;
 
     assert!(
-        automux_lib::platform::macos::check_accessibility_permissions(false),
+        automux_lib::platform::macos::check_control()
+            == automux_lib::platform::macos::Control::Everything,
         "this process needs Accessibility to run the end-to-end test"
     );
 

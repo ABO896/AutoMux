@@ -55,7 +55,7 @@ The OS-level hook is decoupled from the macro executor. A single `Scheduler` tas
 2. Download the installer for your OS — `.dmg` (macOS, universal: Apple Silicon + Intel) or `.exe` (Windows x64).
 3. Install and run.
 
-**macOS permissions.** AutoMux needs **Accessibility** to click and press keys, and **Input Monitoring** for hotkeys and the emergency stop. Both are under System Settings → Privacy & Security. The app detects and reports missing permissions in-app rather than failing silently.
+**macOS permissions.** AutoMux needs **Accessibility** (called **System & App Protection Override** since macOS 27.3) to click and press keys, and **Input Monitoring** for hotkeys and the emergency stop. Both are under System Settings → Privacy & Security. The app detects and reports missing permissions in-app rather than failing silently.
 
 **Unsigned builds.** Releases are not notarized and Windows builds are not code-signed, so the first launch shows a warning. On macOS: try to open the app once, then go to System Settings → Privacy & Security and click **Open Anyway**. On Windows: **More info** → **Run anyway**.
 

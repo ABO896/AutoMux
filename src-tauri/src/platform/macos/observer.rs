@@ -192,7 +192,10 @@ fn run_tap() {
             CFRunLoopRunResult::Stopped | CFRunLoopRunResult::Finished => return,
         }
         // Accessibility was granted meanwhile: let the watchdog start a better tap.
-        if !filtering && super::can_filter_events() {
+        //
+        // @safety-officer: the other way round, all input can hang while a tap that
+        // may no longer filter stays in place, so it has to go quickly.
+        if filtering != super::can_filter_events() {
             return;
         }
     }

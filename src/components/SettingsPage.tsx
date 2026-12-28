@@ -56,8 +56,10 @@ const SettingsPage: Component<SettingsPageProps> = (props) => {
             capture={props.capture}
             slot="engine"
             value={
-              props.settings.engine_hotkey &&
-              formatChord(props.settings.engine_hotkey.key, props.settings.engine_hotkey.modifiers)
+              // Not `&&`: in a prop, Solid turns that into `false`, not null.
+              props.settings.engine_hotkey
+                ? formatChord(props.settings.engine_hotkey.key, props.settings.engine_hotkey.modifiers)
+                : null
             }
             placeholder="Set a hotkey"
             requireModifier

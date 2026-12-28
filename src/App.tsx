@@ -15,6 +15,7 @@ import {
   NO_OPTIONS,
   plural,
   runningState,
+  type AccessibilityDetails,
   type ActionStep,
   type AppState,
   type MacroConfig,
@@ -116,6 +117,10 @@ function App() {
   const [appVersion, setAppVersion] = createSignal("…");
   const [theme, setTheme] = createSignal<ThemePreference>(getStoredPreference());
   const [permissionsReset, setPermissionsReset] = createSignal(false);
+  const [accessDetails, setAccessDetails] = createSignal<AccessibilityDetails>({
+    override_page: false,
+    some_apps: false,
+  });
 
   // ── View ──
   const [showSettings, setShowSettings] = createSignal(false);
@@ -213,6 +218,7 @@ function App() {
     // Windows has no such permissions, so there is nothing to poll there.
     const checkPermissions = () => {
       void accessibility.check();
+      invoke<AccessibilityDetails>("get_accessibility_details").then(setAccessDetails, () => {});
       void inputMonitoring.check();
     };
     if (IS_MACOS) checkPermissions();
@@ -419,21 +425,30 @@ function App() {
 
   // ── Render ────────────────────────────────────────────────────
 
+  const accessHint = () => {
+    const { override_page, some_apps } = accessDetails();
+    if (accessibility.granted() !== false) return "Lets AutoMux click and press keys.";
+    if (some_apps)
+      return "AutoMux may only control some apps, so macros can fail in the others. In System Settings, open AutoMux and turn on Control Your Entire Mac and All Apps.";
+    if (accessibility.requested())
+      return override_page
+        ? "In System Settings, press +, pick AutoMux and choose Override System Protections. If AutoMux is already listed, open it and turn on Control Your Entire Mac and All Apps."
+        : GRANT_STEPS;
+    if (permissionsReset()) return "AutoMux was updated, so macOS needs you to allow it again.";
+    return override_page
+      ? "AutoMux cannot click or press keys without it. macOS words this strongly because it covers every app."
+      : "AutoMux cannot click or press keys without it.";
+  };
+
   const Permissions = () => (
     <div class="flex flex-col gap-4">
       <PermissionRow
-        title="Accessibility"
+        title={
+          accessDetails().override_page ? "System & App Protection Override" : "Accessibility"
+        }
         granted={accessibility.granted()}
         pending={accessibility.pending()}
-        hint={
-          accessibility.granted() !== false
-            ? "Lets AutoMux click and press keys."
-            : accessibility.requested()
-              ? GRANT_STEPS
-              : permissionsReset()
-                ? "AutoMux was updated, so macOS needs you to allow it again."
-                : "AutoMux cannot click or press keys without it."
-        }
+        hint={accessHint()}
         buttonId="btn-request-access"
         onRequest={() => void accessibility.request()}
       />

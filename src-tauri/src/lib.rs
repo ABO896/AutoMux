@@ -123,6 +123,7 @@ pub fn run() {
             ipc::request_accessibility,
             ipc::request_input_monitoring,
             ipc::check_accessibility,
+            ipc::get_accessibility_details,
             ipc::set_macro_sequence,
             ipc::update_step_interval,
             ipc::save_profile,

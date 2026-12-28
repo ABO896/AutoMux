@@ -204,3 +204,9 @@ export function runningState(macro: MacroConfig, state: AppState): RunningState 
   if (macro.target_app !== null && state.active_app !== macro.target_app) return "waiting";
   return "running";
 }
+
+/** Mirrors AccessibilityDetails in src-tauri/src/ipc/mod.rs. */
+export interface AccessibilityDetails {
+  override_page: boolean;
+  some_apps: boolean;
+}
