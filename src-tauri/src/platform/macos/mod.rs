@@ -132,8 +132,9 @@ pub enum Permission {
 
 /// Ask for a permission that is not granted.
 ///
-/// AutoMux is ad-hoc signed, so macOS ties a grant to one exact build. After an
-/// update the old entry still looks switched on in System Settings but no longer
+/// macOS ties a grant to the app's signature. Releases before 2.2.0 and local
+/// builds are ad-hoc signed, which makes that one exact build: after replacing
+/// one, the old entry still looks switched on in System Settings but no longer
 /// applies. The first request of a session therefore removes our entry, so that
 /// a fresh one is added. Later requests leave it alone: by then the user may have
 /// switched it on, which macOS can apply only after a restart of the app.
