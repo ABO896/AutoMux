@@ -2,7 +2,7 @@
 
 All notable changes to this project will be documented in this file.
 
-## [2.2.0] - Unreleased
+## [2.2.0] - 2026-12-28
 
 ### Added
 - In-app updates: AutoMux tells you when a new version is out and installs it with one click. Checking at launch can be switched off. Every update is signed, and refused if the signature does not match.
