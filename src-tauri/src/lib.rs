@@ -101,6 +101,7 @@ pub fn run() {
             ipc::toggle_engine,
             ipc::set_capture_active,
             ipc::request_accessibility,
+            ipc::request_input_monitoring,
             ipc::check_accessibility,
             ipc::set_macro_sequence,
             ipc::update_step_interval,

@@ -2,6 +2,11 @@
 
 All notable changes to this project will be documented in this file.
 
+## [2.1.1] - 2026-12-28
+
+### Fixed
+- macOS: "Grant Access" replaces the outdated permission entry left by a previous version, always opens the right page in System Settings, and waits for you instead of going straight back to "Not granted".
+
 ## [2.1.0] - 2026-12-28
 
 ### Changed

@@ -18,7 +18,7 @@ const PermissionRow: Component<PermissionRowProps> = (props) => {
     if (props.granted() === null)
       return { text: "Checking…", color: "text-text-dim", dot: "bg-text-dim" };
     if (props.pending())
-      return { text: "Pending…", color: "text-warning", dot: "bg-warning status-pulse" };
+      return { text: "Waiting for you…", color: "text-warning", dot: "bg-warning status-pulse" };
     return { text: "Not granted", color: "text-danger", dot: "bg-danger status-pulse" };
   };
   return (

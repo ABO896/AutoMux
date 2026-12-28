@@ -13,6 +13,9 @@ use std::ffi::c_void;
 #[link(name = "ApplicationServices", kind = "framework")]
 extern "C" {
     fn AXIsProcessTrustedWithOptions(options: *const c_void) -> u8;
+    fn AXIsProcessTrusted() -> u8;
+    fn CGPreflightPostEventAccess() -> bool;
+    fn CGRequestListenEventAccess() -> bool;
 }
 
 /// Keep App Nap from slowing our timers while a repeating macro runs: AutoMux is
@@ -81,7 +84,10 @@ fn can_create_tap(options: CGEventTapOptions) -> bool {
 /// just Input Monitoring, while macOS silently discards everything we inject.
 pub fn check_accessibility_permissions(prompt: bool) -> bool {
     if !prompt {
-        return can_create_tap(CGEventTapOptions::Default);
+        // Each of these can keep saying "no" for a while after a grant; none
+        // says "yes" with only Input Monitoring.
+        return can_create_tap(CGEventTapOptions::Default)
+            || unsafe { CGPreflightPostEventAccess() || AXIsProcessTrusted() != 0 };
     }
 
     unsafe {
@@ -113,6 +119,54 @@ pub fn check_accessibility_permissions(prompt: bool) -> bool {
         core_foundation_sys::base::CFRelease(key as *const c_void);
 
         result != 0
+    }
+}
+
+/// A permission the user can grant in System Settings.
+#[derive(Clone, Copy)]
+pub enum Permission {
+    Accessibility,
+    InputMonitoring,
+}
+
+/// Ask for a permission that is not granted.
+///
+/// AutoMux is ad-hoc signed, so macOS ties a grant to one exact build. After an
+/// update the old entry still looks switched on in System Settings but no longer
+/// applies. The first request of a session therefore removes our entry, so that
+/// a fresh one is added. Later requests leave it alone: by then the user may have
+/// switched it on, which macOS can apply only after a restart of the app.
+///
+/// Always opens the settings page, because macOS does not reliably show its own
+/// dialog.
+pub fn request_permission(permission: Permission, bundle_id: &str) {
+    use std::process::Command;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static RESET_DONE: [AtomicBool; 2] = [AtomicBool::new(false), AtomicBool::new(false)];
+
+    let (service, pane) = match permission {
+        Permission::Accessibility => ("Accessibility", "Privacy_Accessibility"),
+        Permission::InputMonitoring => ("ListenEvent", "Privacy_ListenEvent"),
+    };
+    if !RESET_DONE[permission as usize].swap(true, Ordering::SeqCst) {
+        match Command::new("/usr/bin/tccutil").args(["reset", service, bundle_id]).output() {
+            Ok(out) if out.status.success() => {}
+            Ok(out) => eprintln!("[Permissions] {}", String::from_utf8_lossy(&out.stderr)),
+            Err(e) => eprintln!("[Permissions] tccutil failed: {e}"),
+        }
+    }
+    // Adds AutoMux to the list, switched off.
+    match permission {
+        Permission::Accessibility => {
+            check_accessibility_permissions(true);
+        }
+        Permission::InputMonitoring => {
+            unsafe { CGRequestListenEventAccess() };
+        }
+    }
+    let url = format!("x-apple.systempreferences:com.apple.preference.security?{pane}");
+    if let Err(e) = Command::new("/usr/bin/open").arg(url).status() {
+        eprintln!("[Permissions] could not open System Settings: {e}");
     }
 }
 

@@ -1,7 +1,6 @@
 import { createSignal, createEffect, onCleanup, onMount, Show, For } from "solid-js";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { openUrl } from "@tauri-apps/plugin-opener";
 import { getVersion } from "@tauri-apps/api/app";
 import { IS_MACOS, domKeycodeToNative, formatChord, isModifierCode, resolveKeyName } from "./keymap";
 import { getStoredPreference, applyTheme, type ThemePreference } from "./theme";
@@ -91,6 +90,9 @@ export interface RunningApp {
 // Reported as the active app while AutoMux is in front. Mirrors SELF_APP_ID in
 // src-tauri/src/platform/mod.rs; nothing is ever injected while it is active.
 const SELF_APP_ID = "com.alvaro.automux";
+
+const GRANT_STEPS =
+  "Switch on AutoMux in System Settings. If it is already on, quit and reopen AutoMux.";
 
 const EMERGENCY_CHORD = IS_MACOS ? "⌘⇧Q" : "Ctrl + Shift + Q";
 
@@ -290,6 +292,9 @@ function App() {
   const [accessibilityPending, setAccessibilityPending] = createSignal(false);
   const [inputMonitoring, setInputMonitoring] = createSignal<boolean | null>(null);
   const [inputMonitoringPending, setInputMonitoringPending] = createSignal(false);
+  // Asked at least once this session: show what to do in System Settings.
+  const [accessibilityRequested, setAccessibilityRequested] = createSignal(false);
+  const [inputMonitoringRequested, setInputMonitoringRequested] = createSignal(false);
   const [tccIdentityChanged, setTccIdentityChanged] = createSignal(false);
   const [activeTab, setActiveTab] = createSignal<Tab>("dashboard");
   const [appVersion, setAppVersion] = createSignal("…");
@@ -390,11 +395,11 @@ function App() {
     const checkPermissions = () => {
       void load<boolean>("check_accessibility", (ok) => {
         setAccessibility(ok);
-        clearPending();
+        if (ok) clearPending();
       });
       void load<boolean>("check_input_monitoring", (ok) => {
         setInputMonitoring(ok);
-        clearImPending();
+        if (ok) clearImPending();
       });
     };
     if (IS_MACOS) checkPermissions();
@@ -469,25 +474,28 @@ function App() {
 
   async function handleRequestAccess() {
     setAccessibilityPending(true);
+    setAccessibilityRequested(true);
     clearTimeout(_pendingTimeoutId);
+    // The poll ends the wait as soon as access is granted.
     _pendingTimeoutId = setTimeout(clearPending, 30_000);
     try {
       setAccessibility(await invoke<boolean>("request_accessibility"));
     } catch (e) {
+      clearPending();
       showError("Could not request access", String(e));
     }
-    clearPending();
   }
 
   async function handleRequestInputMonitoringAccess() {
     setInputMonitoringPending(true);
+    setInputMonitoringRequested(true);
     clearTimeout(_imPendingTimeoutId);
     _imPendingTimeoutId = setTimeout(clearImPending, 30_000);
     try {
-      await openUrl("x-apple.systempreferences:com.apple.preference.security?Privacy_ListenEvent");
+      setInputMonitoring(await invoke<boolean>("request_input_monitoring"));
     } catch (e) {
       clearImPending();
-      showError("Could not open System Settings", String(e));
+      showError("Could not request access", String(e));
     }
   }
 
@@ -877,9 +885,13 @@ function App() {
                     granted={accessibility}
                     pending={accessibilityPending}
                     hint={
-                      tccIdentityChanged() && accessibility() === false
-                        ? "AutoMux was updated — remove and re-add it under Accessibility in System Settings."
-                        : "Required to click and press keys"
+                      accessibility() !== false
+                        ? "Required to click and press keys"
+                        : accessibilityRequested()
+                          ? GRANT_STEPS
+                          : tccIdentityChanged()
+                            ? "AutoMux was updated, so macOS needs you to allow it again."
+                            : "Required to click and press keys"
                     }
                     buttonId="btn-request-access"
                     onRequest={handleRequestAccess}
@@ -889,7 +901,9 @@ function App() {
                     granted={inputMonitoring}
                     pending={inputMonitoringPending}
                     hint={
-                      inputMonitoring() === false
+                      inputMonitoring() === false && inputMonitoringRequested()
+                        ? GRANT_STEPS
+                        : inputMonitoring() === false
                         ? "Hotkeys and the emergency stop will not work until this is granted."
                         : "Required for hotkeys and the emergency stop"
                     }

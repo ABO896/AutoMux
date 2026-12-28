@@ -227,18 +227,39 @@ pub async fn toggle_engine(state: State<'_, StateManager>) -> Result<(), String>
 /// The SolidJS frontend should call this on launch and display
 /// a "Permissions Required" indicator when it returns `false`.
 #[command]
-pub async fn request_accessibility() -> Result<bool, String> {
+pub async fn request_accessibility(app_handle: tauri::AppHandle) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
-        let granted = crate::platform::macos::check_accessibility_permissions(true);
-        if granted {
-            crate::platform::macos::observer::initialize_tap();
+        use crate::platform::macos::{
+            check_accessibility_permissions, request_permission, Permission,
+        };
+        // Never reset an entry that works.
+        if !check_accessibility_permissions(false) {
+            request_permission(Permission::Accessibility, &app_handle.config().identifier);
         }
-        Ok(granted)
+        Ok(check_accessibility_permissions(false))
     }
     #[cfg(not(target_os = "macos"))]
     {
-        // Windows/Linux: no accessibility gate
+        let _ = app_handle;
+        Ok(true)
+    }
+}
+
+/// Ask for Input Monitoring (macOS), which hotkeys and the emergency stop need.
+#[command]
+pub async fn request_input_monitoring(app_handle: tauri::AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::platform::macos::{check_input_monitoring, request_permission, Permission};
+        if !check_input_monitoring() {
+            request_permission(Permission::InputMonitoring, &app_handle.config().identifier);
+        }
+        Ok(check_input_monitoring())
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = app_handle;
         Ok(true)
     }
 }
