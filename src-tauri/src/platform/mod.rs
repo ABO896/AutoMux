@@ -15,15 +15,29 @@ pub enum MouseButton {
 
 pub trait InputProvider {
     fn inject_key(&self, keycode: u16, is_down: bool);
-    fn inject_mouse_click(&self, button: MouseButton, x: f64, y: f64);
-    fn inject_mouse_move(&self, x: f64, y: f64);
-    /// Send an individual mouse button down or up event at the current cursor position.
-    /// Required for sustained holds (where down and up are separated in time).
-    fn inject_mouse_button_raw(&self, button: MouseButton, is_down: bool);
+    /// Press or release a mouse button at `at`, or where the cursor is.
+    /// `click` is 2 for the second click of a double-click, otherwise 1.
+    fn inject_mouse_button(
+        &self,
+        button: MouseButton,
+        is_down: bool,
+        click: u8,
+        at: Option<(f64, f64)>,
+    );
 
     /// Flushes all inputs that were sent as "down" but haven't been released yet.
     /// Used by Emergency Stop to prevent stuck keys.
     fn flush_held_inputs(&self);
+}
+
+/// Where the mouse cursor is, in the coordinates `inject_mouse_button` takes.
+pub fn cursor_position() -> Option<(f64, f64)> {
+    #[cfg(target_os = "macos")]
+    return macos::input::cursor_position();
+    #[cfg(target_os = "windows")]
+    return windows::cursor_position();
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    None
 }
 
 pub trait PlatformObserver {
@@ -88,6 +102,16 @@ impl HeldInputs {
         self.halted.store(true, Ordering::SeqCst);
     }
 
+    /// Allow presses again, when the exit that `halt` prepared did not happen.
+    pub fn resume(&self) {
+        self.halted.store(false, Ordering::SeqCst);
+    }
+
+    /// Everything currently held.
+    pub fn held(&self) -> Vec<HeldInput> {
+        self.lock().iter().flatten().copied().collect()
+    }
+
     /// Take everything currently held, leaving nothing tracked.
     pub fn drain(&self) -> Vec<HeldInput> {
         self.lock().take().into_iter().flatten().collect()
@@ -110,6 +134,33 @@ pub fn release_all_before_exit(release: impl Fn(HeldInput)) {
     held.iter().copied().for_each(&release);
     std::thread::sleep(std::time::Duration::from_millis(20));
     held.iter().copied().for_each(&release);
+}
+
+/// Release everything held, whatever the platform. For every way out of the app.
+pub fn release_held_before_exit() {
+    #[cfg(target_os = "macos")]
+    release_all_before_exit(macos::MacInputProvider::release);
+    #[cfg(target_os = "windows")]
+    release_all_before_exit(windows::WindowsInputProvider::release);
+}
+
+/// The emergency stop, called from the keyboard hook. Stops injecting, releases
+/// every held key and button, leaves a marker so relaunching does not resume the
+/// macros, then ends the process from another thread: the hook has to return
+/// first, or the OS would still pass the shortcut on (⌘⇧Q is macOS's Log Out).
+///
+/// @safety-officer: input has already stopped when this returns. The exit is
+/// unconditional and waits on nothing.
+pub fn emergency_stop() {
+    release_held_before_exit();
+    let exit = || {
+        crate::persistence::write_emergency_stop_flag();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        std::process::exit(1);
+    };
+    if std::thread::Builder::new().spawn(exit).is_err() {
+        exit();
+    }
 }
 
 #[cfg(target_os = "macos")]

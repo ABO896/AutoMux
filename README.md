@@ -2,7 +2,7 @@
   <img src="docs/assets/icon-256.png" width="128" height="128" alt="AutoMux icon">
 
   <h1>AutoMux</h1>
-  <p><strong>The Zero-Footprint Automation Engine</strong></p>
+  <p><strong>A fast, precise auto-clicker for macOS and Windows</strong></p>
 
   <p>
     <a href="https://github.com/ABO896/AutoMux/releases"><img src="https://img.shields.io/github/v/release/ABO896/AutoMux?style=flat-square&color=6366f1" alt="Release"></a>
@@ -12,23 +12,23 @@
     <img src="https://img.shields.io/badge/Windows-x64-0078D4?style=flat-square" alt="Windows x64">
   </p>
 
-  <p>AutoMux lets you define multi-step macros — clicks, key presses, timing — and run them system-wide or scoped to a specific app, on both <b>macOS</b> and <b>Windows</b>. It's built for gamers, productivity power users, and anyone automating repetitive mouse and keyboard tasks. The engine is event-driven with a bare-metal Rust core: zero polling, sub-millisecond dispatch, and roughly 60 MB RAM.</p>
+  <p>Set what to click or press and how fast, give it a hotkey, and it runs in any app or only in the one you choose. For games, repetitive work, and anything else that needs a steady finger.</p>
 </div>
 
 <br/>
 
 ## ✨ Features
 
-- **🎯 Zero Polling Architecture** — Completely event-driven. The engine sleeps at 0% CPU until the OS pushes an explicit notification. No busy-waiting. No wasted cycles.
-- **⚡ $O(1)$ Hotkey Routing** — Trigger resolutions use constant-time `HashMap` lookups, entirely stripping out lock contention on the hot path for sub-millisecond input injection.
-- **🔀 Parallel Macro Execution** — Triggering one macro never blocks, queues, or cancels another. Multiple macros run genuinely concurrently on both platforms, with per-macro card indicators (firing / waiting / held / disabled) so concurrent state is visible at a glance.
-- **🔄 Latched Triggering** — Interval-based **Pulse** firing and continuous **Hold** latches, composed into multi-step sequences.
-- **🛡️ Process Detection Parity** — Context-aware macros automatically engage or disengage based on the active application window, natively on both macOS and Windows.
-- **🎹 Hotkey Conflict Safety** — Full practical key range (letters, numbers, numpad, F1–F20) with at least one modifier. Binding a key already claimed by another macro raises an explicit conflict error instead of silently overwriting it.
-- **📁 Macro Profiles** — Save, load, and delete named macro sets as JSON. Changes are auto-saved to the profile in use, which is reopened on launch.
-- **🎨 Light / Dark / Follow-OS Theming** — Redesigned sidebar UI with an Apple-inspired layout on macOS and a matching modern shell on Windows.
-- **🪶 Ultra-Lightweight** — Roughly 60 MB resident (~15 MB Rust backend plus the Tauri WebView), thanks to a bare-metal core and no bundled browser engine.
-- **🛑 Emergency Failsafes** — <kbd>⌘</kbd><kbd>⇧</kbd><kbd>Q</kbd> on macOS, <kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>Q</kbd> on Windows, checked before every configurable hotkey so it can never be suppressed. An Input Tracking Registry guarantees held keys and buttons are flushed, so a Hold sequence can't leave an input stuck.
+- **Clicks and keys** — left, right or middle click, or any key, repeated or held down. One macro can do several at once, such as holding right click while left-clicking.
+- **Speed your way** — up to 50 times a second, set as clicks per second or milliseconds.
+- **Options** — random timing, double-click, a fixed spot on the screen, and stopping by itself after a count or a time.
+- **Live numbers** — see the real rate and count of every running macro.
+- **Hotkeys** — one per macro, plus one that switches everything on and off. While AutoMux is on, they are not passed on to the app in front, and two macros cannot claim the same one.
+- **Per-app macros** — a macro can wait until its app is in front, and pause when it is not.
+- **Out of the way** — a small window that stays on top, or no window at all: AutoMux can run from the menu bar or notification area.
+- **Profiles** — keep separate sets of macros. Changes are saved as you make them.
+- **One-click updates** — signed, and installed from inside the app.
+- **Emergency stop** — <kbd>⌘</kbd><kbd>⇧</kbd><kbd>Q</kbd> on macOS, <kbd>Ctrl</kbd><kbd>⇧</kbd><kbd>Q</kbd> on Windows. Lets go of every key and button and quits, whatever is in front.
 
 ## 🧠 Technical Excellence
 
@@ -55,9 +55,11 @@ The OS-level hook is decoupled from the macro executor. A single `Scheduler` tas
 2. Download the installer for your OS — `.dmg` (macOS, universal: Apple Silicon + Intel) or `.exe` (Windows x64).
 3. Install and run.
 
-**macOS permissions.** AutoMux needs **Accessibility** to click and press keys, and **Input Monitoring** for hotkeys and the emergency stop. Both are under System Settings → Privacy & Security. The app detects and reports missing permissions in-app rather than failing silently.
+**macOS permissions.** AutoMux needs **Accessibility** (called **System & App Protection Override** since macOS 27.3) to click and press keys, and **Input Monitoring** for hotkeys and the emergency stop. Both are under System Settings → Privacy & Security. The app detects and reports missing permissions in-app rather than failing silently.
 
-**Unsigned builds.** Releases are not notarized and Windows builds are not code-signed, so the first launch shows a warning. On macOS: try to open the app once, then go to System Settings → Privacy & Security and click **Open Anyway**. On Windows: **More info** → **Run anyway**. If you previously granted Accessibility to an older build, macOS may ask you to re-add AutoMux after an upgrade — the app detects this identity change and tells you.
+**Unsigned builds.** Releases are not notarized and Windows builds are not code-signed, so the first launch shows a warning. On macOS: try to open the app once, then go to System Settings → Privacy & Security and click **Open Anyway**. On Windows: **More info** → **Run anyway**.
+
+**Updates.** AutoMux checks for a new version when it starts (you can switch this off in Settings) and installs it when you click **Update and restart**. Versions before 2.2.0 cannot do this: install 2.2.0 by hand, and on macOS allow both permissions once more.
 
 ### Building from Source
 

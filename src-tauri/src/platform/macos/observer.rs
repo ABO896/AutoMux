@@ -1,10 +1,10 @@
+use crate::hotkey::{with_hotkeys, MAC_EMERGENCY_KEYCODE, MAC_EMERGENCY_MODS, MAC_MASK};
 use crate::platform::PlatformObserver;
-use core_foundation::base::TCFType;
-use core_foundation::runloop::CFRunLoop;
-use core_foundation_sys::runloop::kCFRunLoopCommonModes;
+use core_foundation::runloop::{CFRunLoop, CFRunLoopRunResult};
+use core_foundation_sys::runloop::{kCFRunLoopCommonModes, kCFRunLoopDefaultMode};
 use core_graphics::event::{
-    CGEventFlags, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement,
-    CGEventType, EventField,
+    CGEvent, CGEventTap, CGEventTapLocation, CGEventTapOptions, CGEventTapPlacement, CGEventType,
+    CallbackResult, EventField,
 };
 use std::process;
 use std::ptr::NonNull;
@@ -20,43 +20,10 @@ use objc2_app_kit::{
     NSWorkspaceDidActivateApplicationNotification,
 };
 use objc2_foundation::{NSNotification, NSObject};
-use uuid::Uuid;
-
-// ── Hotkey Bindings ──────────────────────────────────────────────
-
-/// What a hotkey binding should do when triggered.
-#[derive(Debug, Clone)]
-pub enum HotkeyAction {
-    ToggleMacro(Uuid),
-    ToggleEngine,
-}
-
-/// A registered global hotkey: keycode + modifier flags → action.
-#[derive(Debug, Clone)]
-pub struct HotkeyBinding {
-    pub keycode: u16,
-    pub modifiers: u64, // raw CGEventFlags bits
-    pub action: HotkeyAction,
-}
-
-impl HotkeyBinding {
-    /// Exact match (BIND-05): Ctrl+F does not fire on Ctrl+Shift+F. Same
-    /// matcher as conflict detection, so the two always agree.
-    fn matches(&self, keycode: u16, flags: CGEventFlags) -> bool {
-        crate::hotkey::matches(
-            self.keycode,
-            self.modifiers,
-            keycode,
-            flags.bits(),
-            crate::hotkey::MAC_MASK,
-        )
-    }
-}
 
 // ── Static registries ────────────────────────────────────────────
 
 static ACTIVE_APP: OnceLock<Mutex<Option<String>>> = OnceLock::new();
-static HOTKEY_BINDINGS: OnceLock<Mutex<Vec<HotkeyBinding>>> = OnceLock::new();
 /// Channel sender so the CGEventTap callback can push Intents into the StateActor.
 static STATE_TX: OnceLock<tokio::sync::mpsc::Sender<crate::state::Intent>> = OnceLock::new();
 /// @safety-officer: Atomic guard — guarantees `initialize_tap()` spawns at most
@@ -80,19 +47,10 @@ fn get_active_app_state() -> &'static Mutex<Option<String>> {
     ACTIVE_APP.get_or_init(|| Mutex::new(None))
 }
 
-fn get_hotkey_bindings() -> &'static Mutex<Vec<HotkeyBinding>> {
-    HOTKEY_BINDINGS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
 /// Register the StateActor's sender so the tap callback can dispatch intents.
 /// Must be called once during app setup, before `start_observing`.
 pub fn set_state_tx(tx: tokio::sync::mpsc::Sender<crate::state::Intent>) {
     let _ = STATE_TX.set(tx);
-}
-
-/// Replace the entire set of configurable hotkey bindings at runtime.
-pub fn update_hotkey_bindings(bindings: Vec<HotkeyBinding>) {
-    *get_hotkey_bindings().lock().unwrap() = bindings;
 }
 
 /// List all user-facing running applications using NSWorkspace.
@@ -182,157 +140,125 @@ pub fn initialize_tap() -> bool {
     TAP_INITIALIZED.store(true, Ordering::SeqCst);
 
     thread::spawn(|| {
-        let tap_result = CGEventTap::new(
-            CGEventTapLocation::HID,
-            CGEventTapPlacement::HeadInsertEventTap,
-            CGEventTapOptions::ListenOnly,
-            vec![CGEventType::KeyDown],
-            move |_tap_proxy, event_type, event| {
-                // Option B (D-1): When the OS disables the tap (TapDisabledByTimeout or
-                // TapDisabledByUserInput), stop the CFRunLoop instead of spawning a thread
-                // that touches the CFMachPort from outside its owning thread.
-                //
-                // Why Option B over Option A: core-graphics 0.24.0 CGEventTap<'tap_life> is
-                // not Send — it holds a `Box<dyn Fn(...) + 'tap_life>` callback tied to the
-                // enclosing lifetime, and there is no `unsafe impl Send`. Moving the tap into
-                // an Arc<Mutex<Option<CGEventTap>>> sent to a worker thread would violate the
-                // lifetime borrow or require unsafe lifetime erasure. Option B avoids all of
-                // this: we let the tap drop cleanly on its owning thread by stopping the
-                // CFRunLoop, then rely on `spawn_tap_watchdog` to start a new one.
-                if matches!(
-                    event_type,
-                    CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
-                ) {
-                    #[cfg(debug_assertions)]
-                    eprintln!("[Observer] CGEventTap disabled — stopping CFRunLoop for clean teardown (Option B)");
-                    // The thread below clears both guards once this tap is fully torn
-                    // down. Clearing them here would let a new tap start first, and
-                    // this thread would then mark that live tap as not running.
-                    // Stop the CFRunLoop on this thread — tap drops cleanly after run() returns.
-                    CFRunLoop::get_current().stop();
-                    return None;
-                }
-
-                let user_data = event.get_integer_value_field(EventField::EVENT_SOURCE_USER_DATA);
-                if user_data == crate::platform::macos::input::LLMHF_INJECTED {
-                    // Our own injected input never triggers hotkeys.
-                    return Some(event.clone());
-                }
-
-                if matches!(event_type, CGEventType::KeyDown) {
-                    let keycode = event.get_integer_value_field(EventField::KEYBOARD_EVENT_KEYCODE);
-                    let flags = event.get_flags();
-
-                    // ══════════════════════════════════════════════════════════
-                    // HARDCODED EMERGENCY STOP — Cmd+Shift+Q  (ALWAYS FIRST)
-                    // @safety-officer: This block MUST remain the first branch.
-                    //   It fires before any configurable hotkey, guaranteeing
-                    //   that emergency cleanup cannot be suppressed.
-                    // ══════════════════════════════════════════════════════════
-                    let has_cmd = flags.contains(CGEventFlags::CGEventFlagCommand);
-                    let has_shift = flags.contains(CGEventFlags::CGEventFlagShift);
-
-                    if keycode == 12 && has_cmd && has_shift {
-                        println!("EMERGENCY STOP TRIGGERED");
-
-                        // @safety-officer: Signal the StateActor FIRST to cleanly
-                        // stop the scheduler and set emergency_stop_active.
-                        if let Some(tx) = STATE_TX.get() {
-                            let _ = tx.try_send(crate::state::Intent::TriggerEmergencyStop);
-                        }
-
-                        // Nothing else gets a chance to run after this: stop
-                        // injecting, release every held key and button, and leave
-                        // a marker so relaunching does not resume the macros.
-                        crate::platform::release_all_before_exit(
-                            crate::platform::macos::MacInputProvider::release,
-                        );
-                        crate::persistence::write_emergency_stop_flag();
-
-                        process::exit(1);
-                    }
-
-                    // ══════════════════════════════════════════════════════════
-                    // CONFIGURABLE HOTKEYS — checked AFTER emergency stop
-                    // ══════════════════════════════════════════════════════════
-                    // A held trigger auto-repeats; it must toggle once, not
-                    // flip the macro on and off for as long as it is held.
-                    if event.get_integer_value_field(EventField::KEYBOARD_EVENT_AUTOREPEAT) != 0 {
-                        return Some(event.clone());
-                    }
-                    if let Ok(bindings) = get_hotkey_bindings().try_lock() {
-                        for binding in bindings.iter() {
-                            if binding.matches(keycode as u16, flags) {
-                                if let Some(tx) = STATE_TX.get() {
-                                    let intent = match &binding.action {
-                                        HotkeyAction::ToggleMacro(id) => {
-                                            Some(crate::state::Intent::ToggleMacroHotkey(*id))
-                                        }
-                                        HotkeyAction::ToggleEngine => {
-                                            Some(crate::state::Intent::ToggleEngineHotkey)
-                                        }
-                                    };
-                                    if let Some(intent) = intent {
-                                        let _ = tx.try_send(intent);
-                                    }
-                                }
-                                break;
-                            }
-                        }
-                    }
-
-                }
-
-                Some(event.clone())
-            },
-        );
-
-        // @safety-officer: TAP_INITIALIZED and TAP_STARTING must BOTH be reset to false
-        // in ALL non-success branches so callers can retry after permissions are granted.
-        // TAP_STARTING is always cleared last — this is the release point for the in-flight
-        // spawn guard; any concurrent caller blocked on TAP_STARTING can only proceed once
-        // TAP_INITIALIZED has already been written to its final value.
-        match tap_result {
-            Ok(tap) => {
-                let current_loop = CFRunLoop::get_current();
-                match tap.mach_port.create_runloop_source(0) {
-                    Ok(source) => {
-                        current_loop.add_source(&source, unsafe { kCFRunLoopCommonModes });
-                        tap.enable();
-                        // Clear TAP_STARTING now that the tap is live; the tap remains
-                        // TAP_INITIALIZED=true for the duration of the run loop.
-                        TAP_STARTING.store(false, Ordering::SeqCst);
-                        CFRunLoop::run_current();
-                        // run_current() only returns when the run loop is stopped (tap died).
-                        // Dropping the tap does not unregister it from the WindowServer
-                        // (see the probe in platform/macos/mod.rs), so invalidate it.
-                        unsafe {
-                            core_foundation_sys::mach_port::CFMachPortInvalidate(
-                                tap.mach_port.as_concrete_TypeRef(),
-                            );
-                        }
-                        // Reset so the tap can be re-initialized on next accessibility grant.
-                        TAP_INITIALIZED.store(false, Ordering::SeqCst);
-                        TAP_STARTING.store(false, Ordering::SeqCst);
-                    }
-                    Err(e) => {
-                        eprintln!("[Observer] Failed to create runloop source: {:?}", e);
-                        // Reset so initialization can be retried.
-                        TAP_INITIALIZED.store(false, Ordering::SeqCst);
-                        TAP_STARTING.store(false, Ordering::SeqCst);
-                    }
-                }
-            }
-            Err(_) => {
-                eprintln!("[Observer] CGEventTap::new() failed — check Input Monitoring permission");
-                // Reset flags so initialization can be retried after permissions are granted.
-                TAP_INITIALIZED.store(false, Ordering::SeqCst);
-                TAP_STARTING.store(false, Ordering::SeqCst);
-            }
-        }
+        run_tap();
+        // The tap is torn down by now. TAP_STARTING goes last: it is what keeps a
+        // concurrent caller from starting a second tap.
+        TAP_INITIALIZED.store(false, Ordering::SeqCst);
+        TAP_STARTING.store(false, Ordering::SeqCst);
     });
 
     true
+}
+
+/// Create the tap and serve it until the OS disables it or it can be upgraded.
+fn run_tap() {
+    let create = |options| {
+        CGEventTap::new(
+            CGEventTapLocation::HID,
+            CGEventTapPlacement::HeadInsertEventTap,
+            options,
+            vec![CGEventType::KeyDown, CGEventType::KeyUp],
+            |_, event_type, event| on_tap_event(event_type, event),
+        )
+    };
+    // Only a filtering tap can hide a hotkey from the app in front, and that needs
+    // Accessibility. With just Input Monitoring, hotkeys and the emergency stop
+    // still work, but the app in front sees the keys too.
+    let (tap, filtering) = match create(CGEventTapOptions::Default) {
+        Ok(tap) => (tap, true),
+        Err(()) => match create(CGEventTapOptions::ListenOnly) {
+            Ok(tap) => (tap, false),
+            Err(()) => {
+                eprintln!("[Observer] CGEventTap::new() failed — check Input Monitoring permission");
+                return;
+            }
+        },
+    };
+    let Ok(source) = tap.mach_port().create_runloop_source(0) else {
+        eprintln!("[Observer] Failed to create the event tap's runloop source");
+        return;
+    };
+    CFRunLoop::get_current().add_source(&source, unsafe { kCFRunLoopCommonModes });
+    tap.enable();
+
+    loop {
+        let result = CFRunLoop::run_in_mode(
+            unsafe { kCFRunLoopDefaultMode },
+            std::time::Duration::from_secs(2),
+            false,
+        );
+        match result {
+            CFRunLoopRunResult::TimedOut | CFRunLoopRunResult::HandledSource => {}
+            CFRunLoopRunResult::Stopped | CFRunLoopRunResult::Finished => return,
+        }
+        // Accessibility was granted meanwhile: let the watchdog start a better tap.
+        //
+        // @safety-officer: the other way round, all input can hang while a tap that
+        // may no longer filter stays in place, so it has to go quickly.
+        if filtering != super::can_filter_events() {
+            return;
+        }
+    }
+}
+
+/// Handle one event from the tap. Runs on the tap's thread, and all keyboard input
+/// waits for it, so nothing here may block.
+fn on_tap_event(event_type: CGEventType, event: &CGEvent) -> CallbackResult {
+    if matches!(
+        event_type,
+        CGEventType::TapDisabledByTimeout | CGEventType::TapDisabledByUserInput
+    ) {
+        #[cfg(debug_assertions)]
+        eprintln!("[Observer] CGEventTap disabled by the system — restarting it");
+        // End `run_tap`, so the tap is dropped on its own thread; then
+        // `spawn_tap_watchdog` starts a new one.
+        CFRunLoop::get_current().stop();
+        return CallbackResult::Keep;
+    }
+
+    let field = |field| event.get_integer_value_field(field);
+    if field(EventField::EVENT_SOURCE_USER_DATA) == crate::platform::macos::input::LLMHF_INJECTED {
+        // Our own injected input never triggers hotkeys.
+        return CallbackResult::Keep;
+    }
+    let keycode = field(EventField::KEYBOARD_EVENT_KEYCODE) as u16;
+
+    if matches!(event_type, CGEventType::KeyUp) {
+        return if with_hotkeys(|table| table.key_up(keycode)) {
+            CallbackResult::Drop
+        } else {
+            CallbackResult::Keep
+        };
+    }
+
+    // ══════════════════════════════════════════════════════════
+    // HARDCODED EMERGENCY STOP — Cmd+Shift+Q  (ALWAYS FIRST)
+    // @safety-officer: This block MUST remain the first branch. It fires before
+    //   any configurable hotkey, so nothing can suppress it. Extra modifiers do
+    //   not stop it either.
+    // ══════════════════════════════════════════════════════════
+    let mods = event.get_flags().bits();
+    let (stop_key, stop_mods) = (MAC_EMERGENCY_KEYCODE, MAC_EMERGENCY_MODS);
+    if keycode == stop_key && mods & stop_mods == stop_mods {
+        println!("EMERGENCY STOP TRIGGERED");
+        crate::platform::emergency_stop();
+        return CallbackResult::Drop;
+    }
+
+    let repeat = field(EventField::KEYBOARD_EVENT_AUTOREPEAT) != 0;
+    let decision = with_hotkeys(|table| table.key_down(keycode, mods, repeat, MAC_MASK));
+    if let (Some(action), Some(tx)) = (decision.action, STATE_TX.get()) {
+        if tx.try_send(action.into()).is_err() {
+            // It will do nothing, so the app in front gets the whole press.
+            with_hotkeys(|table| table.key_up(keycode));
+            return CallbackResult::Keep;
+        }
+    }
+    if decision.swallow {
+        CallbackResult::Drop
+    } else {
+        CallbackResult::Keep
+    }
 }
 
 /// Restart the tap whenever it is down but permission is granted.
@@ -467,22 +393,7 @@ impl Drop for MacPlatformObserver {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    /// BIND-05: a binding fires on its exact modifiers, ignoring CapsLock.
-    #[test]
-    fn binding_matches_exact_modifiers_only() {
-        let control = CGEventFlags::CGEventFlagControl;
-        let binding = HotkeyBinding {
-            keycode: 3,
-            modifiers: control.bits(),
-            action: HotkeyAction::ToggleEngine,
-        };
-        assert!(binding.matches(3, control));
-        assert!(binding.matches(3, control | CGEventFlags::CGEventFlagAlphaShift));
-        assert!(!binding.matches(3, control | CGEventFlags::CGEventFlagShift));
-        assert!(!binding.matches(3, CGEventFlags::CGEventFlagNull));
-    }
+    use core_graphics::event::CGEventFlags;
 
     /// UX-13: Pin the macOS CGEventFlag* bit values so the frontend/backend
     /// bit layout cannot silently drift. The frontend's `computeModifiers`

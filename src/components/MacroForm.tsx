@@ -1,89 +1,90 @@
-import type { Component, JSX } from "solid-js";
-import { Show, For, Index, onMount } from "solid-js";
+import { createSignal, For, onCleanup, onMount, Show, type Component, type JSX } from "solid-js";
+import { createStore } from "solid-js/store";
+import { invoke } from "@tauri-apps/api/core";
+import Icon from "./Icon";
 import KeyCaptureField from "./KeyCaptureField";
+import Reveal from "./Reveal";
+import Rhythm from "./Rhythm";
+import Segmented from "./Segmented";
+import Toggle from "./Toggle";
+import type { KeyCapture } from "../capture";
 import { formatChord, resolveKeyName } from "../keymap";
 import {
   appLabel,
-  type ActionSequence,
+  effectiveSteps,
+  formatRate,
+  formatStep,
+  MAX_INTERVAL_MS,
+  MAX_JITTER_PERCENT,
+  MIN_INTERVAL_MS,
+  NO_OPTIONS,
+  stepInput,
   type ActionStep,
   type InputEvent,
+  type MacroConfig,
+  type MacroOptions,
+  type MouseButton,
+  type Position,
   type RunningApp,
   type TriggerMode,
-} from "../App";
+} from "../types";
 
-// Mirror MIN_INTERVAL_MS / MAX_INTERVAL_MS in src-tauri/src/scheduler/mod.rs.
-const MIN_INTERVAL_MS = 50;
-const MAX_INTERVAL_MS = 24 * 60 * 60 * 1000;
-
-// D-13: the field set shared by the "New Macro" panel and the inline card
-// edit, so the two can never produce different shapes for the same input.
-export interface MacroFormSubmitValues {
+export interface MacroFormValues {
   name: string;
-  sequence: ActionSequence;
+  sequence: { steps: ActionStep[] };
   intervalMs: number;
   triggerMode: TriggerMode;
   targetApp: string | null;
   triggerKey: number | null;
   triggerModifiers: number;
+  options: MacroOptions;
 }
 
-// One editable action. All of a macro's actions run at the same time.
-export interface StepFields {
-  input: "Left" | "Right" | "Middle" | "KeyPress";
-  // D-11/D-12: the key a Key Press sends — separate from the trigger.
-  key: number | null;
-  hold: boolean;
-  // Kept as typed text; ignored while `hold` is on.
-  interval: string;
-}
-
-export const NEW_STEP: StepFields = { input: "Left", key: null, hold: false, interval: "100" };
-
-// Every signal is owned by App and passed as accessor + callback; this form
-// has no state of its own. Props are read inline, never destructured.
-export interface MacroFormProps {
-  // Prefix for element ids: the new and edit forms can be open together.
-  idPrefix: string;
-  name: () => string;
-  onNameChange: (v: string) => void;
-  steps: () => StepFields[];
-  onStepChange: (index: number, change: Partial<StepFields>) => void;
-  onStepAdd: () => void;
-  onStepRemove: (index: number) => void;
-  target: () => string;
-  onTargetChange: (v: string) => void;
-  apps: () => RunningApp[];
-  appsLoading: () => boolean;
-  appsError: () => boolean;
+interface MacroFormProps {
+  // Prefix for element ids and capture slots.
+  idPrefix: "new" | "edit";
+  // What to start from. Read once: later state updates must not undo typing.
+  initial: Pick<MacroConfig, "sequence"> & Partial<MacroConfig>;
+  capture: KeyCapture;
+  apps: RunningApp[];
+  appsLoading: boolean;
+  appsError: boolean;
   onRefreshApps: () => void;
-
-  triggerKeyCode: () => number | null;
-  triggerKeyModifiers: () => number;
-  triggerKeyRecording: () => boolean;
-  triggerCaptureError: () => string | null;
-  onTriggerKeyStartCapture: () => void;
-  onTriggerKeyClear: () => void;
-
-  actionKeyRecording: (index: number) => boolean;
-  onActionKeyStartCapture: (index: number) => void;
-
-  heldModifiers: () => string;
-  onCancelCapture: () => void;
-
   submitLabel: string;
-  onSubmit: (values: MacroFormSubmitValues) => void;
+  onSubmit: (values: MacroFormValues) => Promise<void>;
   onCancel: () => void;
 }
 
-const FIELD =
-  "w-full bg-background border border-border rounded-lg px-3 py-2 text-sm text-text-main " +
-  "focus:outline-none focus:border-accent transition-colors placeholder:text-text-dim";
+interface StepFields {
+  input: MouseButton | "Key";
+  key: number | null;
+  hold: boolean;
+  // null while the typed rate is not usable.
+  ms: number | null;
+  text: string;
+}
 
-const Field: Component<{ label: string; for?: string; class?: string; children: JSX.Element }> = (
-  props,
-) => (
-  <div class={`flex flex-col gap-1 min-w-0 ${props.class ?? ""}`}>
-    <label for={props.for} class="text-[11px] font-medium text-text-muted">
+type RateUnit = "cps" | "ms";
+type StopAfter = "never" | "count" | "time";
+
+const UNIT_KEY = "automux.rate_unit";
+const TIME_UNITS = { s: 1000, min: 60_000, h: 3_600_000 } as const;
+
+const MAX_CPS = 1000 / MIN_INTERVAL_MS;
+const MIN_SLIDER_CPS = 0.1;
+// The slider is logarithmic: from 1 to 2 a second matters as much as 10 to 20.
+const toSlider = (ms: number) =>
+  (Math.log(1000 / ms / MIN_SLIDER_CPS) / Math.log(MAX_CPS / MIN_SLIDER_CPS)) * 100;
+const fromSlider = (position: number) => {
+  const cps = MIN_SLIDER_CPS * (MAX_CPS / MIN_SLIDER_CPS) ** (position / 100);
+  return cps >= 5 ? Math.round(cps) : cps >= 1 ? Math.round(cps * 2) / 2 : Math.round(cps * 10) / 10;
+};
+
+const rateText = (ms: number, unit: RateUnit) => (unit === "ms" ? String(ms) : formatRate(1000 / ms));
+
+const Field: Component<{ label: string; for?: string; children: JSX.Element }> = (props) => (
+  <div class="flex flex-col gap-1 min-w-0">
+    <label for={props.for} class="text-text-muted">
       {props.label}
     </label>
     {props.children}
@@ -91,215 +92,349 @@ const Field: Component<{ label: string; for?: string; class?: string; children: 
 );
 
 const MacroForm: Component<MacroFormProps> = (props) => {
-  let nameInput: HTMLInputElement | undefined;
-  onMount(() => nameInput?.focus());
+  // eslint-disable-next-line solid/reactivity -- a snapshot on purpose
+  const initial = props.initial;
+  const initialOptions = initial.options ?? NO_OPTIONS;
   const id = (field: string) => `${props.idPrefix}-${field}`;
 
-  const intervalValid = (step: StepFields) => {
-    const ms = Number(step.interval);
-    return Number.isInteger(ms) && ms >= MIN_INTERVAL_MS && ms <= MAX_INTERVAL_MS;
-  };
-  const rate = (step: StepFields) => {
-    const perSecond = 1000 / Number(step.interval);
-    return perSecond >= 1
-      ? `≈ ${Number(perSecond.toFixed(1))} per second`
-      : `every ${Number((Number(step.interval) / 1000).toFixed(1))} s`;
-  };
-  const inputId = (step: StepFields) => (step.input === "KeyPress" ? `Key ${step.key}` : step.input);
+  const [unit, setUnit] = createSignal<RateUnit>(
+    localStorage.getItem(UNIT_KEY) === "ms" ? "ms" : "cps",
+  );
+  const newStep = (): StepFields => ({
+    input: "Left",
+    key: null,
+    hold: false,
+    ms: 100,
+    text: rateText(100, unit()),
+  });
 
-  // The first thing that still has to be fixed before the form can be saved.
+  const [form, setForm] = createStore({
+    name: initial.name ?? "",
+    steps: effectiveSteps({ interval_ms: 100, trigger_mode: "Pulse", ...initial } as MacroConfig).map(
+      (step): StepFields => {
+        const input = stepInput(step);
+        const ms = "InterleavedInterval" in step ? step.InterleavedInterval.interval_ms : 100;
+        return {
+          input: "Key" in input ? "Key" : input.MouseButton,
+          key: "Key" in input ? input.Key : null,
+          hold: "SustainedHold" in step,
+          ms,
+          text: rateText(ms, unit()),
+        };
+      },
+    ),
+    target: initial.target_app ?? "",
+    triggerKey: initial.trigger_key ?? null,
+    triggerModifiers: initial.trigger_modifiers ?? 0,
+    jitter: initialOptions.jitter_percent,
+    doubleClick: initialOptions.double_click,
+    position: initialOptions.position as Position | null,
+    ...initialStop(initialOptions),
+  });
+  const [optionsOpen, setOptionsOpen] = createSignal(
+    JSON.stringify(initialOptions) !== JSON.stringify(NO_OPTIONS),
+  );
+  const [saving, setSaving] = createSignal(false);
+
+  // The rate is what people come to set, so it is ready to be typed over.
+  onMount(() => {
+    const rate = document.getElementById(id("rate-0")) as HTMLInputElement | null;
+    (rate ?? document.getElementById(id("name")))?.focus({ preventScroll: true });
+    rate?.select();
+  });
+
+  // ── Rate ──────────────────────────────────────────────────────
+
+  function handleRateInput(index: number, text: string) {
+    const value = Number(text);
+    const ms = unit() === "ms" ? value : Math.round(1000 / value);
+    const usable =
+      text.trim() !== "" &&
+      Number.isInteger(ms) &&
+      ms >= MIN_INTERVAL_MS &&
+      ms <= MAX_INTERVAL_MS &&
+      // Just above the limit still rounds to an allowed number of milliseconds.
+      (unit() === "ms" || value <= MAX_CPS);
+    setForm("steps", index, { text, ms: usable ? ms : null });
+  }
+
+  function handleUnitChange(next: RateUnit) {
+    setUnit(next);
+    localStorage.setItem(UNIT_KEY, next);
+    setForm("steps", () => true, (step) => (step.ms === null ? {} : { text: rateText(step.ms, next) }));
+  }
+
+  // ── Fixed position ────────────────────────────────────────────
+
+  const [countdown, setCountdown] = createSignal<number | null>(null);
+  const [cursor, setCursor] = createSignal<Position | null>(null);
+  let pickTimer: ReturnType<typeof setInterval> | undefined;
+
+  function stopPicking() {
+    clearInterval(pickTimer);
+    setCountdown(null);
+    setCursor(null);
+  }
+  onCleanup(() => {
+    stopPicking();
+    if (props.capture.slot()?.startsWith(props.idPrefix)) props.capture.stop();
+  });
+
+  /** Follow the cursor for three seconds and keep where it ends up. */
+  function pickPosition() {
+    stopPicking();
+    const end = Date.now() + 3000;
+    setCountdown(3);
+    pickTimer = setInterval(async () => {
+      try {
+        const position = await invoke<Position>("get_cursor_position");
+        if (countdown() === null) return; // Cancelled meanwhile.
+        setCursor(position);
+        const left = Math.ceil((end - Date.now()) / 1000);
+        if (left > 0) return void setCountdown(left);
+        setForm("position", position);
+        stopPicking();
+      } catch (e) {
+        console.error("get_cursor_position failed:", e);
+        stopPicking();
+      }
+    }, 100);
+  }
+
+  // ── Submit ────────────────────────────────────────────────────
+
+  const toStep = (step: StepFields): ActionStep => {
+    const input: InputEvent = step.input === "Key" ? { Key: step.key! } : { MouseButton: step.input };
+    return step.hold
+      ? { SustainedHold: { input } }
+      : { InterleavedInterval: { input, interval_ms: step.ms ?? 1000 } };
+  };
+  const clicksRepeatedly = () => form.steps.some((s) => !s.hold && s.input !== "Key");
+  const usesMouse = () => form.steps.some((s) => s.input !== "Key");
+  const repeats = () => form.steps.some((s) => !s.hold);
+
+  const options = (): MacroOptions => ({
+    jitter_percent: repeats() ? form.jitter : 0,
+    double_click: form.doubleClick && clicksRepeatedly(),
+    position: usesMouse() ? form.position : null,
+    max_count: form.stopAfter === "count" && repeats() ? Number(form.stopCount) : null,
+    max_duration_ms:
+      form.stopAfter === "time" ? Math.round(Number(form.stopTime) * TIME_UNITS[form.stopUnit]) : null,
+  });
+
+  // Good enough to run with, so a name is never in the way.
+  const suggestedName = () => {
+    const step = form.steps[0];
+    if (step.input === "Key" && step.key === null) return "Press a key";
+    return formatStep(toStep(step), NO_OPTIONS).replace(/ (every|once|[\d.]+ times) .*$/, "");
+  };
+
+  // The first thing that has to be fixed before the form can be saved.
   const problem = (): string | null => {
-    const steps = props.steps();
-    if (!props.name().trim()) return "Give the macro a name.";
-    if (steps.some((s) => s.input === "KeyPress" && s.key === null))
-      return "Choose which key to press.";
-    if (steps.some((s) => !s.hold && !intervalValid(s)))
-      return `Interval must be a whole number from ${MIN_INTERVAL_MS} to ${MAX_INTERVAL_MS} ms.`;
+    const same = new Set(form.steps.map((s) => (s.input === "Key" ? `Key ${s.key}` : s.input)));
+    if (form.steps.some((s) => s.input === "Key" && s.key === null)) return "Choose which key to press.";
+    if (form.steps.some((s) => !s.hold && s.ms === null))
+      return unit() === "ms"
+        ? `Use a whole number from ${MIN_INTERVAL_MS} to ${MAX_INTERVAL_MS.toLocaleString()} ms.`
+        : `Use a rate above 0, up to ${MAX_CPS} times a second.`;
     // Two actions on one button would release each other's presses.
-    if (new Set(steps.map(inputId)).size < steps.length)
-      return "Each action needs a different button or key.";
+    if (same.size < form.steps.length) return "Each action needs a different button or key.";
+    if (form.stopAfter === "count" && repeats()) {
+      const count = Number(form.stopCount);
+      if (!Number.isInteger(count) || count < 1 || count > 4_000_000_000)
+        return "Enter how many times to run before stopping.";
+    }
+    if (form.stopAfter === "time") {
+      const ms = options().max_duration_ms!;
+      if (!(ms >= 100 && ms <= 1000 * TIME_UNITS.h)) return "Enter how long to run before stopping.";
+    }
     return null;
   };
 
-  // A saved target that is not running has no entry in the list; show it
-  // anyway, or the select would look empty.
+  async function handleSubmit(e: SubmitEvent) {
+    e.preventDefault();
+    if (problem() !== null || saving()) return;
+    setSaving(true);
+    try {
+      await props.onSubmit({
+        name: form.name.trim() || suggestedName(),
+        sequence: { steps: form.steps.map(toStep) },
+        intervalMs: form.steps.find((s) => !s.hold)?.ms ?? 100,
+        triggerMode: repeats() ? "Pulse" : "Hold",
+        targetApp: form.target || null,
+        triggerKey: form.triggerKey,
+        triggerModifiers: form.triggerModifiers,
+        options: options(),
+      });
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  // A saved target that is not running has no entry in the list.
   const targetMissing = () =>
-    props.target() !== "" && !props.apps().some((app) => app.identifier === props.target());
+    form.target !== "" && !props.apps.some((app) => app.identifier === form.target);
   const optionLabel = (app: RunningApp) =>
-    props.apps().filter((other) => other.display_name === app.display_name).length > 1
+    props.apps.filter((other) => other.display_name === app.display_name).length > 1
       ? `${app.display_name} (${app.identifier})`
       : app.display_name;
 
-  function handleSubmit(e: SubmitEvent) {
-    e.preventDefault();
-    if (problem() !== null) return;
-    const steps = props.steps();
-    const toStep = (s: StepFields): ActionStep => {
-      const input: InputEvent = s.input === "KeyPress" ? { Key: s.key! } : { MouseButton: s.input };
-      return s.hold
-        ? { SustainedHold: { input } }
-        : { InterleavedInterval: { input, interval_ms: Number(s.interval) } };
-    };
-    props.onSubmit({
-      name: props.name().trim(),
-      sequence: { steps: steps.map(toStep) },
-      intervalMs: Number(steps.find((s) => !s.hold)?.interval ?? 100),
-      triggerMode: steps.every((s) => s.hold) ? "Hold" : "Pulse",
-      targetApp: props.target() || null,
-      triggerKey: props.triggerKeyCode(),
-      triggerModifiers: props.triggerKeyModifiers(),
-    });
-  }
-
   return (
     <form
-      class="flex flex-col gap-3"
+      class="flex flex-col gap-4"
       onSubmit={handleSubmit}
       onKeyDown={(e) => {
         if (e.key === "Escape") props.onCancel();
       }}
     >
-      <Field label="Name" for={id("name")}>
-        <input
-          ref={nameInput}
-          id={id("name")}
-          type="text"
-          maxLength={80}
-          placeholder="e.g. AFK Farm"
-          value={props.name()}
-          onInput={(e) => props.onNameChange(e.currentTarget.value)}
-          class={FIELD}
-        />
-      </Field>
-
-      {/* Index, not For: editing a field replaces the step object, and For
-          would then rebuild the row and drop focus while typing. */}
-      <Index each={props.steps()}>
+      <For each={form.steps}>
         {(step, index) => (
-          <fieldset class="flex flex-col gap-3 border border-border rounded-lg p-3 min-w-0">
-            <legend class="sr-only">Action {index + 1}</legend>
-            <div class="flex items-end gap-2">
-              <Field label={`Action ${index + 1}`} for={id(`input-${index}`)} class="flex-1">
-                <select
-                  id={id(`input-${index}`)}
-                  value={step().input}
-                  onChange={(e) =>
-                    props.onStepChange(index, {
-                      input: e.currentTarget.value as StepFields["input"],
-                    })
-                  }
-                  class={FIELD}
-                >
-                  <option value="Left">🖱 Left Click</option>
-                  <option value="Right">🖱 Right Click</option>
-                  <option value="Middle">🖱 Middle Click</option>
-                  <option value="KeyPress">⌨ Key Press</option>
-                </select>
-              </Field>
-              <Field label="How" for={id(`mode-${index}`)} class="flex-1">
-                <select
-                  id={id(`mode-${index}`)}
-                  value={step().hold ? "hold" : "repeat"}
-                  onChange={(e) =>
-                    props.onStepChange(index, { hold: e.currentTarget.value === "hold" })
-                  }
-                  class={FIELD}
-                >
-                  <option value="repeat">⏱ Repeat</option>
-                  <option value="hold">🔒 Hold down</option>
-                </select>
-              </Field>
-              <Show when={props.steps().length > 1}>
+          <fieldset class="step">
+            <legend class="sr-only">Action {index() + 1}</legend>
+            <div class="flex flex-wrap items-center gap-2">
+              <Segmented
+                name={id(`input-${index()}`)}
+                label="What to press"
+                value={step.input}
+                options={[
+                  { value: "Left", label: "Left click" },
+                  { value: "Right", label: "Right click" },
+                  { value: "Middle", label: "Middle click" },
+                  { value: "Key", label: "Key" },
+                ]}
+                onChange={(input) => setForm("steps", index(), { input })}
+              />
+              <Show when={step.input === "Key"}>
+                <KeyCaptureField
+                  name="Key to press"
+                  capture={props.capture}
+                  slot={id(`action-${index()}`)}
+                  value={step.key === null ? null : resolveKeyName(step.key)}
+                  placeholder="Choose key"
+                  onCommit={(key) => setForm("steps", index(), { key })}
+                />
+              </Show>
+              <span class="flex-1" />
+              <Show when={form.steps.length > 1}>
                 <button
                   type="button"
-                  onClick={() => props.onStepRemove(index)}
-                  aria-label={`Remove action ${index + 1}`}
+                  class="icon-button"
+                  aria-label={`Remove action ${index() + 1}`}
                   title="Remove action"
-                  class="px-2.5 py-2 text-sm rounded-lg border border-border text-text-muted hover:text-danger
-                         hover:border-danger/40 transition-colors cursor-pointer"
+                  onClick={() => {
+                    // Later rows shift, so a recording would hit the wrong one.
+                    props.capture.stop();
+                    setForm("steps", (all) => all.filter((_, i) => i !== index()));
+                  }}
                 >
-                  ✕
+                  <Icon name="close" />
                 </button>
               </Show>
             </div>
-            <Show when={step().input === "KeyPress" || !step().hold}>
-              <div class="grid grid-cols-2 gap-3">
-                <Show when={step().input === "KeyPress"}>
-                  <Field label="Key to press">
-                    <KeyCaptureField
-                      name="Key to press"
-                      label={() =>
-                        step().key !== null ? resolveKeyName(step().key!) : "Click to set key…"
-                      }
-                      hasValue={() => step().key !== null}
-                      recording={() => props.actionKeyRecording(index)}
-                      heldModifiers={props.heldModifiers}
-                      onStartCapture={() => props.onActionKeyStartCapture(index)}
-                      onCancelRecording={() => props.onCancelCapture()}
-                    />
-                  </Field>
-                </Show>
-                {/* A held input never repeats, so it has no interval. */}
-                <Show when={!step().hold}>
-                  <Field label="Repeat every (ms)" for={id(`interval-${index}`)}>
-                    <input
-                      id={id(`interval-${index}`)}
-                      type="number"
-                      min={MIN_INTERVAL_MS}
-                      max={MAX_INTERVAL_MS}
-                      step={1}
-                      value={step().interval}
-                      onInput={(e) =>
-                        props.onStepChange(index, { interval: e.currentTarget.value })
-                      }
-                      class={FIELD}
-                    />
-                    <Show when={intervalValid(step())}>
-                      <span class="text-[11px] text-text-dim">{rate(step())}</span>
-                    </Show>
-                  </Field>
-                </Show>
-              </div>
-            </Show>
+            <div class="flex flex-wrap items-center gap-2">
+              <Segmented
+                name={id(`mode-${index()}`)}
+                label="How to press it"
+                value={step.hold ? "hold" : "repeat"}
+                options={[
+                  { value: "repeat", label: "Repeat" },
+                  { value: "hold", label: "Hold down" },
+                ]}
+                onChange={(mode) => setForm("steps", index(), { hold: mode === "hold" })}
+              />
+              {/* A held input never repeats, so it has no rate. */}
+              <Show when={!step.hold}>
+                <input
+                  id={id(`rate-${index()}`)}
+                  type="text"
+                  inputMode="decimal"
+                  autocomplete="off"
+                  aria-label={unit() === "ms" ? "Milliseconds between presses" : "Times per second"}
+                  aria-invalid={step.ms === null}
+                  value={step.text}
+                  onInput={(e) => handleRateInput(index(), e.currentTarget.value.replace(",", "."))}
+                  class="field rate-input"
+                />
+                <select
+                  class="field w-auto"
+                  aria-label="Unit"
+                  value={unit()}
+                  onChange={(e) => handleUnitChange(e.currentTarget.value as RateUnit)}
+                >
+                  <option value="cps">times a second</option>
+                  <option value="ms">ms apart</option>
+                </select>
+                <input
+                  type="range"
+                  class="slider flex-1 min-w-28"
+                  aria-label="Speed"
+                  aria-valuetext={`${step.text} ${unit() === "ms" ? "ms apart" : "times a second"}`}
+                  min={0}
+                  max={100}
+                  step={0.5}
+                  value={toSlider(step.ms ?? 1000)}
+                  style={{ "--fill": `${Math.max(0, Math.min(100, toSlider(step.ms ?? 1000)))}%` }}
+                  onInput={(e) => {
+                    const ms = Math.round(1000 / fromSlider(Number(e.currentTarget.value)));
+                    setForm("steps", index(), { ms, text: rateText(ms, unit()) });
+                  }}
+                />
+              </Show>
+            </div>
           </fieldset>
         )}
-      </Index>
-      <div class="flex items-center gap-2">
+      </For>
+      {/* Exactly what the settings above will do. */}
+      <Rhythm steps={form.steps.map(toStep)} jitter={options().jitter_percent} running />
+      <div>
         <button
           type="button"
-          onClick={() => props.onStepAdd()}
-          class="px-2.5 py-1 rounded-md bg-accent/10 border border-accent/30 text-accent text-xs font-medium
-                 hover:bg-accent/20 transition-colors cursor-pointer"
+          class="button"
+          onClick={() => setForm("steps", (all) => [...all, newStep()])}
         >
-          + Add action
+          <Icon name="plus" /> Add another action
         </button>
-        <span class="text-[11px] text-text-dim">All actions run at the same time.</span>
+        <Show when={form.steps.length > 1}>
+          <span class="text-text-dim ml-3">All actions run at the same time.</span>
+        </Show>
       </div>
 
-      <div class="grid grid-cols-2 gap-3">
+      <div class="grid grid-cols-2 gap-4">
+        <Field label="Hotkey to start and stop it">
+          <KeyCaptureField
+            name="Hotkey"
+            capture={props.capture}
+            slot={id("trigger")}
+            value={form.triggerKey === null ? null : formatChord(form.triggerKey, form.triggerModifiers)}
+            placeholder="None"
+            requireModifier
+            onCommit={(triggerKey, triggerModifiers) => setForm({ triggerKey, triggerModifiers })}
+            onClear={() => setForm({ triggerKey: null, triggerModifiers: 0 })}
+          />
+        </Field>
         <Field label="Works in" for={id("target")}>
           <div class="flex gap-1">
-            {/* `selected` per option, not `value` on the select: options
-                arrive after the select, and `value` is not re-applied. */}
+            {/* `selected` per option, not `value` on the select: options arrive
+                after the select, and `value` is not re-applied. */}
             <select
               id={id("target")}
-              onChange={(e) => props.onTargetChange(e.currentTarget.value)}
-              class={FIELD}
+              class="field"
+              onChange={(e) => setForm("target", e.currentTarget.value)}
             >
-              <option value="" selected={props.target() === ""}>
-                🌐 Any app
+              <option value="" selected={form.target === ""}>
+                Any app
               </option>
               <Show when={targetMissing()}>
-                <option value={props.target()} selected>
-                  {appLabel(props.target(), props.apps())} (not running)
+                <option value={form.target} selected>
+                  {appLabel(form.target, props.apps)} (not running)
                 </option>
               </Show>
-              <For each={props.apps()}>
+              <For each={props.apps}>
                 {(app) => (
                   <option
                     value={app.identifier}
                     title={app.identifier}
-                    selected={props.target() === app.identifier}
+                    selected={form.target === app.identifier}
                   >
                     {optionLabel(app)}
                   </option>
@@ -308,64 +443,190 @@ const MacroForm: Component<MacroFormProps> = (props) => {
             </select>
             <button
               type="button"
-              onClick={() => props.onRefreshApps()}
-              disabled={props.appsLoading()}
+              class="icon-button"
+              disabled={props.appsLoading}
               aria-label="Refresh app list"
               title="Refresh app list"
-              class="px-2 rounded-lg border border-border text-text-muted hover:text-text-main hover:border-border-hover
-                     transition-colors cursor-pointer disabled:opacity-50"
+              onClick={() => props.onRefreshApps()}
             >
-              ↻
+              <Icon name="refresh" />
             </button>
           </div>
-          <Show when={props.appsError()}>
-            <span class="text-[11px] text-danger" role="alert">
+          <Show when={props.appsError}>
+            <span class="text-xs text-danger" role="alert">
               Could not list running apps. Try refreshing.
             </span>
           </Show>
         </Field>
-        <Field label="Hotkey (optional)">
-          <KeyCaptureField
-            name="Hotkey"
-            label={() =>
-              props.triggerKeyCode() !== null
-                ? formatChord(props.triggerKeyCode(), props.triggerKeyModifiers())
-                : "Click to set…"
-            }
-            hasValue={() => props.triggerKeyCode() !== null}
-            recording={props.triggerKeyRecording}
-            heldModifiers={props.heldModifiers}
-            captureError={props.triggerCaptureError}
-            onStartCapture={() => props.onTriggerKeyStartCapture()}
-            onCancelRecording={() => props.onCancelCapture()}
-            onClear={() => props.onTriggerKeyClear()}
-          />
-        </Field>
       </div>
 
-      <div class="flex items-center gap-2">
-        <p class="flex-1 text-[11px] text-text-dim" aria-live="polite">
-          {problem()}
-        </p>
+      <div>
         <button
           type="button"
-          onClick={() => props.onCancel()}
-          class="px-4 py-2 rounded-lg text-xs font-medium transition-colors cursor-pointer
-                 bg-surface-alt border border-border text-text-muted hover:text-text-main"
+          class="disclosure"
+          aria-expanded={optionsOpen()}
+          onClick={() => setOptionsOpen((open) => !open)}
         >
+          <Icon name="chevron" /> More options
+        </button>
+        <Reveal when={optionsOpen()}>
+          <div class="options">
+            <Show when={repeats()}>
+              <span id={id("jitter-label")}>Random timing</span>
+              <div class="flex items-center gap-3">
+                <input
+                  type="range"
+                  class="slider flex-1"
+                  aria-labelledby={id("jitter-label")}
+                  min={0}
+                  max={MAX_JITTER_PERCENT}
+                  step={5}
+                  value={form.jitter}
+                  style={{ "--fill": `${(form.jitter / MAX_JITTER_PERCENT) * 100}%` }}
+                  onInput={(e) => setForm("jitter", Number(e.currentTarget.value))}
+                />
+                <span class="w-14 text-right tabular-nums">
+                  {form.jitter === 0 ? "Off" : `±${form.jitter}%`}
+                </span>
+              </div>
+            </Show>
+            <Show when={clicksRepeatedly()}>
+              <span>Double-click</span>
+              <Toggle
+                on={form.doubleClick}
+                label="Double-click"
+                onToggle={() => setForm("doubleClick", (on) => !on)}
+              />
+            </Show>
+            <Show when={usesMouse()}>
+              <span>Where to click</span>
+              <div class="flex flex-wrap items-center gap-2">
+                <Segmented
+                  name={id("where")}
+                  label="Where to click"
+                  value={form.position || countdown() !== null ? "fixed" : "cursor"}
+                  options={[
+                    { value: "cursor", label: "At the cursor" },
+                    { value: "fixed", label: "Fixed spot" },
+                  ]}
+                  onChange={(where) => {
+                    if (where === "fixed") return pickPosition();
+                    stopPicking();
+                    setForm("position", null);
+                  }}
+                />
+                <Show
+                  when={countdown() !== null}
+                  fallback={
+                    <Show when={form.position}>
+                      {(position) => (
+                        <button type="button" class="button tabular-nums" onClick={pickPosition}>
+                          <Icon name="target" /> {position().x}, {position().y}
+                        </button>
+                      )}
+                    </Show>
+                  }
+                >
+                  <span class="text-live tabular-nums" role="status">
+                    Point at the spot: {countdown()}
+                    <Show when={cursor()}>{(at) => ` (${at().x}, ${at().y})`}</Show>
+                  </span>
+                </Show>
+              </div>
+            </Show>
+            <span>Stop by itself</span>
+            <div class="flex flex-wrap items-center gap-2">
+              <Segmented
+                name={id("stop")}
+                label="Stop by itself"
+                value={!repeats() && form.stopAfter === "count" ? "never" : form.stopAfter}
+                options={[
+                  { value: "never" as StopAfter, label: "Never" },
+                  ...(repeats() ? [{ value: "count" as StopAfter, label: "After a count" }] : []),
+                  { value: "time", label: "After a time" },
+                ]}
+                onChange={(stopAfter) => setForm({ stopAfter })}
+              />
+              <Show when={form.stopAfter === "count" && repeats()}>
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  autocomplete="off"
+                  aria-label="Number of times"
+                  class="field w-20"
+                  value={form.stopCount}
+                  onInput={(e) => setForm("stopCount", e.currentTarget.value)}
+                />
+                <span class="text-text-muted">times</span>
+              </Show>
+              <Show when={form.stopAfter === "time"}>
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  autocomplete="off"
+                  aria-label="Length of time"
+                  class="field w-20"
+                  value={form.stopTime}
+                  onInput={(e) => setForm("stopTime", e.currentTarget.value.replace(",", "."))}
+                />
+                <select
+                  class="field w-auto"
+                  aria-label="Unit of time"
+                  value={form.stopUnit}
+                  onChange={(e) =>
+                    setForm("stopUnit", e.currentTarget.value as keyof typeof TIME_UNITS)
+                  }
+                >
+                  <option value="s">seconds</option>
+                  <option value="min">minutes</option>
+                  <option value="h">hours</option>
+                </select>
+              </Show>
+            </div>
+          </div>
+        </Reveal>
+      </div>
+
+      <div class="flex items-end gap-2">
+        <div class="flex-1">
+          <Field label="Name" for={id("name")}>
+            <input
+              id={id("name")}
+              type="text"
+              class="field"
+              autocomplete="off"
+              maxLength={80}
+              placeholder={suggestedName()}
+              value={form.name}
+              onInput={(e) => setForm("name", e.currentTarget.value)}
+            />
+          </Field>
+        </div>
+        <button type="button" class="button" onClick={() => props.onCancel()}>
           Cancel
         </button>
-        <button
-          type="submit"
-          disabled={problem() !== null}
-          class="px-4 py-2 rounded-lg bg-accent text-white text-xs font-medium
-                 hover:bg-accent/80 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
-        >
+        <button type="submit" class="button button-primary" disabled={problem() !== null || saving()}>
           {props.submitLabel}
         </button>
       </div>
+      <p class="text-warning empty:hidden -mt-2" aria-live="polite">
+        {problem()}
+      </p>
     </form>
   );
 };
+
+/** Split a saved limit into the form's fields, in the largest whole unit. */
+function initialStop(options: MacroOptions) {
+  const ms = options.max_duration_ms;
+  const stopUnit: keyof typeof TIME_UNITS =
+    ms === null ? "min" : ms % TIME_UNITS.h === 0 ? "h" : ms % TIME_UNITS.min === 0 ? "min" : "s";
+  return {
+    stopAfter: (options.max_count !== null ? "count" : ms !== null ? "time" : "never") as StopAfter,
+    stopCount: String(options.max_count ?? 100),
+    stopTime: ms === null ? "5" : String(ms / TIME_UNITS[stopUnit]),
+    stopUnit,
+  };
+}
 
 export default MacroForm;
