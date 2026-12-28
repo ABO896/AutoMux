@@ -117,9 +117,12 @@ export function plural(count: number, noun: string): string {
   return `${count.toLocaleString()} ${noun}${count === 1 ? "" : "s"}`;
 }
 
-/** 9.96 → "10", 1.54 → "1.5", 0.25 → "0.25" */
+/** 9.96 → "10", 1.54 → "1.5", 0.25 → "0.25", 0.000278 → "0.00028" */
 export function formatRate(perSecond: number): string {
-  return String(Number(perSecond.toFixed(perSecond >= 1 ? 1 : 2)));
+  // Two digits for slow ones, which would otherwise round to 0.
+  return perSecond >= 0.1
+    ? String(Number(perSecond.toFixed(perSecond >= 1 ? 1 : 2)))
+    : String(Number(perSecond.toPrecision(2)));
 }
 
 export function formatDuration(ms: number): string {

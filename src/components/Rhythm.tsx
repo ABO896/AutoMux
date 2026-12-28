@@ -14,6 +14,8 @@ const UNEVEN = [0.3, -0.8, 0.6, -0.2, 0.9, -0.5, 0.1, -1, 0.7, -0.4, 1, -0.6];
 interface Lane {
   size: number;
   shift: number;
+  // How long moving by `shift` takes.
+  duration: number;
   image: string;
 }
 
@@ -21,10 +23,12 @@ function lane(intervalMs: number, jitterPercent: number): Lane {
   // Half pixels keep tiles sharp on high-density screens.
   const gap = Math.min(LONGEST_GAP, Math.max(TICK * 2, Math.round(intervalMs * PX_PER_MS * 2) / 2));
   if (jitterPercent === 0) {
+    // Whole tiles, and enough of them that a loop takes a few seconds.
+    const tiles = Math.ceil(240 / gap);
     return {
       size: gap,
-      // Whole tiles, and enough of them that a loop takes a few seconds.
-      shift: gap * Math.ceil(240 / gap),
+      shift: gap * tiles,
+      duration: intervalMs * tiles,
       image: `linear-gradient(90deg, currentColor ${TICK}px, transparent 0)`,
     };
   }
@@ -33,7 +37,7 @@ function lane(intervalMs: number, jitterPercent: number): Lane {
     const at = Math.max(0, gap * (i + (offset * jitterPercent) / 200));
     return [`transparent ${at}px`, `currentColor ${at}px ${at + TICK}px`, `transparent ${at + TICK}px`];
   });
-  return { size, shift: size, image: `linear-gradient(90deg, ${stops.join(", ")})` };
+  return { size, shift: size, duration: intervalMs * UNEVEN.length, image: `linear-gradient(90deg, ${stops.join(", ")})` };
 }
 
 /** What a macro does, as a moving strip: ticks repeat, a solid bar is held. */
@@ -58,7 +62,7 @@ const Rhythm: Component<{
                 "background-image": l.image,
                 "background-size": `${l.size}px 100%`,
                 "--shift": `${-l.shift}px`,
-                "animation-duration": `${l.shift / PX_PER_MS}ms`,
+                "animation-duration": `${l.duration}ms`,
                 right: `${-l.shift}px`,
               }
             : {};

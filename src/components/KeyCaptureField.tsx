@@ -1,5 +1,5 @@
 import type { Component } from "solid-js";
-import { Show } from "solid-js";
+import { onCleanup, Show } from "solid-js";
 import Icon from "./Icon";
 import type { KeyCapture } from "../capture";
 
@@ -21,6 +21,12 @@ interface KeyCaptureFieldProps {
 /** A button that records the next key press. */
 const KeyCaptureField: Component<KeyCaptureFieldProps> = (props) => {
   const recording = () => props.capture.recording(props.slot);
+  // Recording swallows all key presses, so it must not outlive the field.
+  const slot = props.slot;
+  const capture = props.capture;
+  onCleanup(() => {
+    if (capture.recording(slot)) capture.stop();
+  });
   const text = () => {
     if (!recording()) return props.value ?? props.placeholder;
     return props.capture.held() ? `${props.capture.held()} …` : "Press a key…";

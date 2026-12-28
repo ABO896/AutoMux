@@ -23,7 +23,7 @@
 - **Speed your way** — up to 50 times a second, set as clicks per second or milliseconds.
 - **Options** — random timing, double-click, a fixed spot on the screen, and stopping by itself after a count or a time.
 - **Live numbers** — see the real rate and count of every running macro.
-- **Hotkeys** — one per macro, plus one that switches everything on and off. They are not passed on to the app in front, and two macros cannot claim the same one.
+- **Hotkeys** — one per macro, plus one that switches everything on and off. While AutoMux is on, they are not passed on to the app in front, and two macros cannot claim the same one.
 - **Per-app macros** — a macro can wait until its app is in front, and pause when it is not.
 - **Out of the way** — a small window that stays on top, or no window at all: AutoMux can run from the menu bar or notification area.
 - **Profiles** — keep separate sets of macros. Changes are saved as you make them.

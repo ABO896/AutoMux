@@ -36,7 +36,8 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                if settings::close_to_tray() {
+                // Without the icon there would be no way back to a hidden window.
+                if settings::close_to_tray() && window.app_handle().tray_by_id("main").is_some() {
                     api.prevent_close();
                     let _ = window.hide();
                 }

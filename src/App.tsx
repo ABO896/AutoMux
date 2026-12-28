@@ -288,13 +288,20 @@ function App() {
     }
   }
 
-  async function handleSettingsChange(change: Partial<Settings>) {
-    try {
-      await invoke("update_settings", { settings: { ...settings(), ...change } });
-    } catch (e) {
-      const hotkey = change.engine_hotkey;
-      showHotkeyError("Could not change the setting", e, hotkey?.key ?? null, hotkey?.modifiers ?? 0);
-    }
+  // Settings are saved as a whole, so changes go one after the other, each on top
+  // of the last.
+  let settingsSaved = Promise.resolve();
+  function handleSettingsChange(change: Partial<Settings>) {
+    settingsSaved = settingsSaved.then(async () => {
+      const next = { ...settings(), ...change };
+      try {
+        await invoke("update_settings", { settings: next });
+        setState((s) => s && { ...s, settings: next });
+      } catch (e) {
+        const { key = null, modifiers = 0 } = change.engine_hotkey ?? {};
+        showHotkeyError("Could not change the setting", e, key, modifiers);
+      }
+    });
   }
 
   function handleThemeChange(next: ThemePreference) {
@@ -821,7 +828,7 @@ function App() {
                 <div class="view view-settings">
                   <SettingsPage
                     settings={settings()}
-                    onChange={(change) => void handleSettingsChange(change)}
+                    onChange={handleSettingsChange}
                     capture={capture}
                     theme={theme()}
                     onThemeChange={handleThemeChange}

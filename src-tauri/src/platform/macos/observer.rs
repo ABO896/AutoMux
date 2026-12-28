@@ -248,7 +248,11 @@ fn on_tap_event(event_type: CGEventType, event: &CGEvent) -> CallbackResult {
     let repeat = field(EventField::KEYBOARD_EVENT_AUTOREPEAT) != 0;
     let decision = with_hotkeys(|table| table.key_down(keycode, mods, repeat, MAC_MASK));
     if let (Some(action), Some(tx)) = (decision.action, STATE_TX.get()) {
-        let _ = tx.try_send(action.into());
+        if tx.try_send(action.into()).is_err() {
+            // It will do nothing, so the app in front gets the whole press.
+            with_hotkeys(|table| table.key_up(keycode));
+            return CallbackResult::Keep;
+        }
     }
     if decision.swallow {
         CallbackResult::Drop

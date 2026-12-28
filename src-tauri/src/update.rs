@@ -30,6 +30,8 @@ pub async fn check_for_update(
     let updater = app
         .updater_builder()
         .timeout(std::time::Duration::from_secs(30))
+        // Also for the download, which has no overall limit: give up if it stalls.
+        .configure_client(|client| client.read_timeout(std::time::Duration::from_secs(30)))
         // On Windows the installer ends this process without the usual exit event.
         .on_before_exit(crate::platform::release_held_before_exit)
         .build()
@@ -65,6 +67,10 @@ pub async fn install_update(
         )
         .await
         .map_err(|e| format!("The download failed: {e}"))?;
-    update.install(bytes).map_err(|e| format!("The update could not be installed: {e}"))?;
+    if let Err(e) = update.install(bytes) {
+        // On Windows, input was already stopped for the exit.
+        crate::platform::HELD_INPUTS.resume();
+        return Err(format!("The update could not be installed: {e}"));
+    }
     app.restart() // Goes through the exit event, which releases held inputs.
 }

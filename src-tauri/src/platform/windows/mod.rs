@@ -463,7 +463,11 @@ unsafe extern "system" fn hook_callback(ncode: i32, wparam: WPARAM, lparam: LPAR
                 .is_ok_and(|mut pressed| !pressed.get_or_insert_default().insert(keycode));
             let decision = with_hotkeys(|table| table.key_down(keycode, mods, repeat, WIN_MASK));
             if let (Some(action), Some(tx)) = (decision.action, STATE_TX.get()) {
-                let _ = tx.try_send(action.into());
+                if tx.try_send(action.into()).is_err() {
+                    // It will do nothing, so the app in front gets the whole press.
+                    with_hotkeys(|table| table.key_up(keycode));
+                    return CallNextHookEx(None, ncode, wparam, lparam);
+                }
             }
             if decision.swallow {
                 const ALT_OR_WIN: u64 = 0x1 | 0x8;

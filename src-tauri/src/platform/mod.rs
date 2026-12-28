@@ -102,6 +102,16 @@ impl HeldInputs {
         self.halted.store(true, Ordering::SeqCst);
     }
 
+    /// Allow presses again, when the exit that `halt` prepared did not happen.
+    pub fn resume(&self) {
+        self.halted.store(false, Ordering::SeqCst);
+    }
+
+    /// Everything currently held.
+    pub fn held(&self) -> Vec<HeldInput> {
+        self.lock().iter().flatten().copied().collect()
+    }
+
     /// Take everything currently held, leaving nothing tracked.
     pub fn drain(&self) -> Vec<HeldInput> {
         self.lock().take().into_iter().flatten().collect()

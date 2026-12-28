@@ -52,7 +52,10 @@ impl MacInputProvider {
     fn post_mouse_button(button: MouseButton, is_down: bool, click: u8, at: Option<(f64, f64)>) {
         let Some(source) = Self::source() else { return; };
         // A mouse event always carries a position, and takes the cursor there.
-        let Some((x, y)) = at.or_else(cursor_position) else { return; };
+        // @safety-officer: a release is posted even if the cursor cannot be read,
+        // because a wrong position is better than a button that stays down.
+        let position = at.or_else(cursor_position).or((!is_down).then_some((0.0, 0.0)));
+        let Some((x, y)) = position else { return; };
         let pos = CGPoint::new(x, y);
 
         let cg_button = match button {

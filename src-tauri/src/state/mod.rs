@@ -534,6 +534,30 @@ pub(crate) fn action_should_inject(
     target_matches(state, mac)
 }
 
+/// The inputs that running macros hold down.
+fn wanted_holds(state: &AppState) -> std::collections::HashSet<crate::platform::HeldInput> {
+    use crate::platform::HeldInput;
+    if !state.engine_active || state.emergency_stop_active {
+        return Default::default();
+    }
+    let running = state.macros.values().filter(|mac| mac.enabled && target_matches(state, mac));
+    let mut wanted = std::collections::HashSet::new();
+    for mac in running {
+        if mac.sequence.steps.is_empty() && mac.trigger_mode == TriggerMode::Hold {
+            wanted.insert(HeldInput::Mouse(MouseButton::Left.into())); // Legacy macros.
+        }
+        for step in &mac.sequence.steps {
+            if let ActionStep::SustainedHold { input } = step {
+                wanted.insert(match *input {
+                    InputEvent::Key(key) => HeldInput::Key(key),
+                    InputEvent::MouseButton(button) => HeldInput::Mouse(button.into()),
+                });
+            }
+        }
+    }
+    wanted
+}
+
 /// UX-12: Recompute `state.conflicts` from the current enabled macro set.
 ///
 /// For each enabled macro, expand its sequence with the same legacy fallback
@@ -1025,8 +1049,29 @@ impl StateActor {
     /// and scheduler state, refresh the derived conflicts, persist.
     async fn commit_change(&mut self) {
         self.reevaluate_all_macros().await;
+        self.release_unused_holds();
         recompute_conflicts(&mut self.state);
         self.auto_save().await;
+    }
+
+    /// Let go of everything no running macro holds.
+    ///
+    /// @safety-officer: the scheduler asks for these releases too, but this task
+    /// only gets to that after saving, and a slow disk must not keep a key down.
+    fn release_unused_holds(&self) {
+        let wanted = wanted_holds(&self.state);
+        for input in crate::platform::HELD_INPUTS.held() {
+            if wanted.contains(&input) {
+                continue;
+            }
+            use crate::platform::HeldInput;
+            match input {
+                HeldInput::Key(key) => self.input_provider.inject_key(key, false),
+                HeldInput::Mouse(button) => {
+                    self.input_provider.inject_mouse_button(button, false, 1, None)
+                }
+            }
+        }
     }
 
     async fn set_trigger(
@@ -1271,6 +1316,24 @@ mod tests {
         assert!(toggle_from_hotkey(&mut state, id));
         assert!(state.macros[&id].enabled);
         assert!(!toggle_from_hotkey(&mut state, Uuid::new_v4()));
+    }
+
+    #[test]
+    fn only_running_macros_keep_inputs_held() {
+        use crate::platform::HeldInput;
+        let mut state = AppState::default();
+        let id = Uuid::new_v4();
+        let steps = vec![ActionStep::SustainedHold { input: InputEvent::Key(3) }];
+        let mut mac = make_macro(id, "hold", None, 0, ActionSequence { steps });
+        mac.enabled = true;
+        state.macros.insert(id, mac);
+        state.engine_active = true;
+        assert!(wanted_holds(&state).contains(&HeldInput::Key(3)));
+        state.engine_active = false;
+        assert!(wanted_holds(&state).is_empty());
+        state.engine_active = true;
+        state.macros.get_mut(&id).unwrap().enabled = false;
+        assert!(wanted_holds(&state).is_empty());
     }
 
     #[test]

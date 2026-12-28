@@ -36,7 +36,8 @@ const ProfileMenu: Component<ProfileMenuProps> = (props) => {
     setBusy(true);
     try {
       await action();
-      await refresh();
+      // Only the list in this menu; the action itself has worked.
+      await refresh().catch((e) => console.error("list_profiles failed:", e));
       return true;
     } catch (e) {
       props.onError(title, String(e));
