@@ -83,17 +83,34 @@ struct IntervalTask {
     input: InputEvent,
     interval: Duration,
     next_fire: Instant,
+    jitter_percent: u8,
+    /// xorshift64 state. Timing variation needs no better randomness.
+    rng: u64,
 }
 
 impl IntervalTask {
-    fn new(step_id: StepId, input: InputEvent, interval_ms: u64) -> Self {
+    fn new(step_id: StepId, input: InputEvent, interval_ms: u64, jitter_percent: u8) -> Self {
         let interval = Duration::from_millis(clamp_interval_ms(interval_ms));
         Self {
             step_id,
             input,
             interval,
             next_fire: Instant::now() + interval,
+            jitter_percent,
+            // Never zero, where xorshift would be stuck. A fresh seed per start.
+            rng: Uuid::new_v4().as_u64_pair().0 | 1,
         }
+    }
+
+    /// The wait before the next fire: the interval, varied at random by up to
+    /// `jitter_percent` either way, so the average rate stays the same.
+    fn next_wait(&mut self) -> Duration {
+        self.rng ^= self.rng << 13;
+        self.rng ^= self.rng >> 7;
+        self.rng ^= self.rng << 17;
+        let unit = (self.rng >> 11) as f64 / (1u64 << 53) as f64; // 0.0..1.0
+        let spread = f64::from(self.jitter_percent.min(50)) / 100.0;
+        self.interval.mul_f64(1.0 + spread * (2.0 * unit - 1.0))
     }
 
     /// Advance to the next fire time, skipping missed ticks (no burst on resume).
@@ -103,7 +120,11 @@ impl IntervalTask {
     /// Uses saturating_mul via u64 arithmetic to avoid u32 overflow on long suspensions.
     fn advance(&mut self) {
         let now = Instant::now();
-        if self.next_fire <= now {
+        if self.jitter_percent > 0 {
+            // From the planned time, not from now, so lateness does not add up.
+            let next = self.next_fire + self.next_wait();
+            self.next_fire = if next > now { next } else { now + self.next_wait() };
+        } else if self.next_fire <= now {
             let elapsed = now.duration_since(self.next_fire);
             // `missed` = number of full intervals already elapsed from next_fire.
             // The next tick strictly after `now` is at next_fire + (missed + 1) * interval.
@@ -135,6 +156,7 @@ struct RunningConfig {
     target_app: Option<String>,
     trigger_mode: crate::state::TriggerMode,
     steps: Vec<ActionStep>,
+    jitter_percent: u8,
 }
 
 impl RunningConfig {
@@ -144,6 +166,7 @@ impl RunningConfig {
             target_app: config.target_app.clone(),
             trigger_mode: config.trigger_mode,
             steps: config.sequence.steps.clone(),
+            jitter_percent: config.options.jitter_percent,
         }
     }
 }
@@ -351,7 +374,12 @@ impl Scheduler {
                         macro_id,
                         step_index: index,
                     };
-                    let task = IntervalTask::new(step_id, *input, *interval_ms);
+                    let task = IntervalTask::new(
+                        step_id,
+                        *input,
+                        *interval_ms,
+                        config.options.jitter_percent,
+                    );
                     let fire_time = task.next_fire;
 
                     self.interval_tasks.insert(step_id, task);
@@ -482,10 +510,28 @@ mod tests {
     async fn extreme_intervals_are_clamped_without_panicking() {
         let step_id = StepId { macro_id: Uuid::new_v4(), step_index: 0 };
         let input = InputEvent::Key(3);
-        assert_eq!(IntervalTask::new(step_id, input, 0).interval.as_millis(), 50);
-        let mut task = IntervalTask::new(step_id, input, u64::MAX);
+        assert_eq!(IntervalTask::new(step_id, input, 0, 0).interval.as_millis(), 50);
+        let mut task = IntervalTask::new(step_id, input, u64::MAX, 0);
         task.advance();
         assert_eq!(task.interval, Duration::from_millis(MAX_INTERVAL_MS));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn jitter_varies_every_wait_but_keeps_the_rate() {
+        let step_id = StepId { macro_id: Uuid::new_v4(), step_index: 0 };
+        let mut task = IntervalTask::new(step_id, InputEvent::Key(3), 100, 20);
+        let start = task.next_fire;
+        let mut gaps = Vec::new();
+        for _ in 0..2000 {
+            tokio::time::advance(task.next_fire - Instant::now()).await;
+            let previous = task.next_fire;
+            task.advance();
+            gaps.push((task.next_fire - previous).as_secs_f64() * 1000.0);
+        }
+        assert!(gaps.iter().all(|gap| (80.0..=120.0).contains(gap)));
+        assert!(gaps.iter().any(|gap| *gap < 85.0) && gaps.iter().any(|gap| *gap > 115.0));
+        let mean = (task.next_fire - start).as_secs_f64() * 1000.0 / 2000.0;
+        assert!((mean - 100.0).abs() < 2.0, "mean wait was {mean} ms");
     }
 
     /// A live interval edit must not make the next StartMacro look like a
@@ -505,6 +551,7 @@ mod tests {
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Pulse,
             legacy_trigger_key: None,
+            options: Default::default(),
             sequence: ActionSequence {
                 steps: vec![ActionStep::InterleavedInterval {
                     input: InputEvent::Key(3),
@@ -551,6 +598,7 @@ mod tests {
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Pulse,
             legacy_trigger_key: None,
+            options: Default::default(),
             sequence: ActionSequence {
                 steps: vec![
                     ActionStep::SustainedHold {
@@ -682,6 +730,7 @@ mod tests {
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Pulse,
             legacy_trigger_key: None,
+            options: Default::default(),
             sequence: ActionSequence {
                 steps: vec![ActionStep::InterleavedInterval {
                     input: InputEvent::Key(0), // A key
@@ -771,6 +820,7 @@ mod tests {
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Pulse,
             legacy_trigger_key: None,
+            options: Default::default(),
             sequence: ActionSequence {
                 steps: vec![ActionStep::InterleavedInterval {
                     input: InputEvent::MouseButton(MouseButton::Left),
@@ -789,6 +839,7 @@ mod tests {
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Pulse,
             legacy_trigger_key: None,
+            options: Default::default(),
             sequence: ActionSequence {
                 steps: vec![ActionStep::InterleavedInterval {
                     input: InputEvent::MouseButton(MouseButton::Right),
@@ -879,6 +930,7 @@ mod tests {
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Pulse,
             legacy_trigger_key: None,
+            options: Default::default(),
             sequence: ActionSequence {
                 steps: vec![ActionStep::InterleavedInterval {
                     input: InputEvent::MouseButton(MouseButton::Left),
@@ -897,6 +949,7 @@ mod tests {
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Pulse,
             legacy_trigger_key: None,
+            options: Default::default(),
             sequence: ActionSequence {
                 steps: vec![ActionStep::InterleavedInterval {
                     input: InputEvent::MouseButton(MouseButton::Right),
@@ -1005,6 +1058,7 @@ mod tests {
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Hold,
             legacy_trigger_key: None,
+            options: Default::default(),
             sequence: ActionSequence {
                 steps: vec![ActionStep::SustainedHold {
                     input: InputEvent::MouseButton(MouseButton::Right),
@@ -1086,6 +1140,7 @@ mod tests {
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Hold,
             legacy_trigger_key: None,
+            options: Default::default(),
             sequence: ActionSequence {
                 steps: vec![ActionStep::SustainedHold {
                     input: InputEvent::MouseButton(MouseButton::Right),
@@ -1103,6 +1158,7 @@ mod tests {
             trigger_modifiers: 0,
             trigger_mode: crate::state::TriggerMode::Hold,
             legacy_trigger_key: None,
+            options: Default::default(),
             sequence: ActionSequence {
                 steps: vec![ActionStep::SustainedHold {
                     input: InputEvent::MouseButton(MouseButton::Left),

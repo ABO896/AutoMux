@@ -10,9 +10,9 @@
 #[cfg(target_os = "windows")]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_TYPE, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY,
-    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, MOUSEEVENTF_ABSOLUTE,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC,
     MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
-    MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
+    MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEINPUT,
 };
 
 #[cfg(target_os = "windows")]
@@ -21,26 +21,10 @@ use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThre
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::HWND;
 
+use crate::hotkey::{with_hotkeys, WIN_EMERGENCY_KEYCODE, WIN_EMERGENCY_MODS, WIN_MASK};
 use super::{HeldInput, InputProvider, MouseButton, PlatformObserver, HELD_INPUTS, SELF_APP_ID};
 use std::collections::HashSet;
 use std::sync::Mutex;
-
-/// UX-11/UX-14: A registered global hotkey on Windows — keycode + modifier
-/// mask → macro id. Mirrors the macOS `HotkeyBinding` struct in
-/// `platform/macos/observer.rs:38-43` (which additionally carries a
-/// `HotkeyAction` enum; on Windows the action is always
-/// `ToggleMacro(macro_id)` so we just store the id directly).
-///
-/// The type is named `WindowsHotkeyBinding` (not `HotkeyBinding`) to avoid
-/// collision with the macOS type when both are visible in the StateActor's
-/// cfg-gated `build_hotkey_bindings_vec` helper (state/mod.rs).
-#[cfg(target_os = "windows")]
-#[derive(Debug, Clone, Copy)]
-pub struct WindowsHotkeyBinding {
-    pub keycode: u16,
-    pub modifiers: u64,
-    pub macro_id: Uuid,
-}
 
 pub struct WindowsInputProvider;
 
@@ -133,47 +117,13 @@ impl WindowsInputProvider {
         #[cfg(debug_assertions)]
         eprintln!("[WindowsInput] send_mouse_button stub called on non-Windows platform");
     }
+}
 
-    #[cfg(target_os = "windows")]
-    fn send_mouse_move(&self, x: f64, y: f64) {
-        // CR-05: MOUSEEVENTF_ABSOLUTE requires coordinates normalized to 0–65535
-        // (mapping to the full virtual desktop), NOT raw pixel values.
-        use windows::Win32::UI::WindowsAndMessaging::{
-            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-        };
-        let (screen_w, screen_h) = unsafe {
-            (
-                GetSystemMetrics(SM_CXVIRTUALSCREEN) as f64,
-                GetSystemMetrics(SM_CYVIRTUALSCREEN) as f64,
-            )
-        };
-        let norm_x = ((x / screen_w) * 65535.0).clamp(0.0, 65535.0) as i32;
-        let norm_y = ((y / screen_h) * 65535.0).clamp(0.0, 65535.0) as i32;
-
-        let input = INPUT {
-            r#type: INPUT_TYPE(0), // INPUT_MOUSE
-            Anonymous: INPUT_0 {
-                mi: MOUSEINPUT {
-                    dx: norm_x,
-                    dy: norm_y,
-                    mouseData: 0,
-                    dwFlags: MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE,
-                    time: 0,
-                    dwExtraInfo: 0,
-                },
-            },
-        };
-
-        unsafe {
-            SendInput(&[input], std::mem::size_of::<INPUT>() as i32);
-        }
-    }
-
-    #[cfg(not(target_os = "windows"))]
-    fn send_mouse_move(&self, _x: f64, _y: f64) {
-        #[cfg(debug_assertions)]
-        eprintln!("[WindowsInput] send_mouse_move stub called on non-Windows platform");
-    }
+/// In physical pixels across all monitors, as `SetCursorPos` takes them.
+pub fn cursor_position() -> Option<(f64, f64)> {
+    let mut point = windows::Win32::Foundation::POINT::default();
+    unsafe { windows::Win32::UI::WindowsAndMessaging::GetCursorPos(&mut point) }.ok()?;
+    Some((f64::from(point.x), f64::from(point.y)))
 }
 
 impl InputProvider for WindowsInputProvider {
@@ -187,19 +137,18 @@ impl InputProvider for WindowsInputProvider {
         }
     }
 
-    fn inject_mouse_click(&self, button: MouseButton, _x: f64, _y: f64) {
-        // Note: For mouse clicks, we send button events at the current cursor
-        // position. The x/y are available for future "click at coordinates" features.
-        self.inject_mouse_button_raw(button, true);
-        self.inject_mouse_button_raw(button, false);
-    }
-
-    fn inject_mouse_move(&self, x: f64, y: f64) {
-        self.send_mouse_move(x, y);
-    }
-
-    fn inject_mouse_button_raw(&self, button: MouseButton, is_down: bool) {
+    fn inject_mouse_button(
+        &self,
+        button: MouseButton,
+        is_down: bool,
+        _click: u8, // Windows recognises a double-click by its timing.
+        at: Option<(f64, f64)>,
+    ) {
         if HELD_INPUTS.track(HeldInput::Mouse(button), is_down) {
+            if let Some((x, y)) = at {
+                use windows::Win32::UI::WindowsAndMessaging::SetCursorPos;
+                let _ = unsafe { SetCursorPos(x as i32, y as i32) };
+            }
             self.send_mouse_button(button, is_down);
         }
     }
@@ -390,7 +339,6 @@ pub fn check_input_permissions() -> bool {
 }
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
-use uuid::Uuid;
 #[cfg(target_os = "windows")]
 use windows::Win32::Foundation::{LPARAM, LRESULT, WPARAM};
 #[cfg(target_os = "windows")]
@@ -410,13 +358,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 static STATE_TX: OnceLock<tokio::sync::mpsc::Sender<crate::state::Intent>> = OnceLock::new();
-/// UX-11/UX-14: Configurable hotkey bindings registry, mirrored from the
-/// StateActor's `HOTKEY_BINDINGS` on macOS. Populated by the
-/// `Intent::BindHotkey` StateActor handler (plan 08-03) and, since the
-/// CR-01 gap-closure (plan 09-10), refreshed unconditionally from
-/// `reevaluate_all_macros` on every trigger_key mutation. This is the
-/// sole hotkey registry consulted on Windows (single source of truth).
-static HOTKEY_BINDINGS: OnceLock<Mutex<Vec<WindowsHotkeyBinding>>> = OnceLock::new();
 /// Keys currently held down, so auto-repeat can be told apart from a new press
 /// (the low-level hook has no repeat flag). A key-up lost to the secure desktop
 /// costs at most one ignored press.
@@ -425,20 +366,6 @@ static HOOK_INITIALIZED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_state_tx(tx: tokio::sync::mpsc::Sender<crate::state::Intent>) {
     let _ = STATE_TX.set(tx);
-}
-
-fn get_hotkey_bindings() -> &'static Mutex<Vec<WindowsHotkeyBinding>> {
-    HOTKEY_BINDINGS.get_or_init(|| Mutex::new(Vec::new()))
-}
-
-/// UX-11: Replace the entire set of configurable hotkey bindings at runtime.
-/// Called by the StateActor's `Intent::BindHotkey` handler and by
-/// `reevaluate_all_macros` (CR-01 gap-closure, plan 09-10) with the full
-/// `Vec<WindowsHotkeyBinding>` rebuilt from the current `state.macros` —
-/// same pattern as the macOS equivalent `update_hotkey_bindings` in
-/// `platform/macos/observer.rs`.
-pub fn update_hotkey_bindings(bindings: Vec<WindowsHotkeyBinding>) {
-    *get_hotkey_bindings().lock().unwrap() = bindings;
 }
 
 /// UX-13: Synthesize the Windows MOD_* modifier bitmask from the current
@@ -479,6 +406,19 @@ fn build_mod_mask() -> u64 {
     m
 }
 
+/// What a low-level hook returns to keep an event from everyone else.
+const SWALLOW: LRESULT = LRESULT(1);
+
+/// With the key of an Alt or Win shortcut hidden, Windows sees the modifier
+/// pressed and released on its own, which opens the menu bar or the Start menu.
+/// An unassigned key in between prevents that; AutoHotkey does the same.
+fn mask_lone_modifier() {
+    const UNASSIGNED: u16 = 0xE8;
+    let input = WindowsInputProvider::new();
+    input.send_key_event(UNASSIGNED, true);
+    input.send_key_event(UNASSIGNED, false);
+}
+
 // CR-02: `flags_indicate_injected` lives in `platform::mod` (super), not
 // here, even though it exists specifically to support `hook_callback` below.
 // `pub mod windows;` in `platform/mod.rs` is itself gated
@@ -497,63 +437,40 @@ unsafe extern "system" fn hook_callback(ncode: i32, wparam: WPARAM, lparam: LPAR
         // SendInput-injected events — mirrors the macOS CGEventTap's
         // LLMHF_INJECTED guard at platform/macos/observer.rs:279-281.
         let injected = super::flags_indicate_injected(kb_struct.flags.0);
+        let keycode = kb_struct.vkCode as u16;
         if (msg_id == WM_KEYUP || msg_id == WM_SYSKEYUP) && !injected {
             if let Ok(mut pressed) = PRESSED_KEYS.lock() {
-                pressed.get_or_insert_default().remove(&(kb_struct.vkCode as u16));
+                pressed.get_or_insert_default().remove(&keycode);
+            }
+            if with_hotkeys(|table| table.key_up(keycode)) {
+                return SWALLOW;
             }
         }
         if (msg_id == WM_KEYDOWN || msg_id == WM_SYSKEYDOWN) && !injected {
-            let keycode = kb_struct.vkCode as u16;
+            // Read at this instant: the hook runs synchronously with the press.
+            let mods = build_mod_mask();
 
-            // Emergency stop check: Ctrl + Shift + Q
-            let ctrl_down = (GetAsyncKeyState(VK_CONTROL.0 as i32) as u16 & 0x8000) != 0;
-            let shift_down = (GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000) != 0;
-
-            // VK_Q is 0x51
-            if keycode == 0x51 && ctrl_down && shift_down {
+            // @safety-officer: the emergency stop is always checked first, and
+            // extra modifiers do not stop it.
+            if keycode == WIN_EMERGENCY_KEYCODE && mods & WIN_EMERGENCY_MODS == WIN_EMERGENCY_MODS {
                 println!("EMERGENCY STOP TRIGGERED");
-                if let Some(tx) = STATE_TX.get() {
-                    let _ = tx.try_send(crate::state::Intent::TriggerEmergencyStop);
-                }
-                // RELY-03: stop injecting, release everything held, and leave a
-                // marker so relaunching does not resume the macros.
-                super::release_all_before_exit(WindowsInputProvider::release);
-                crate::persistence::write_emergency_stop_flag();
-                std::process::exit(1);
+                super::emergency_stop();
+                return SWALLOW;
             }
 
-            // CONFIGURABLE HOTKEYS (per-binding) — single source of truth
-            // (CR-01 gap-closure, plan 09-10). Populated by Intent::BindHotkey
-            // and by reevaluate_all_macros via the StateActor's
-            // `update_hotkey_bindings` (mirrors the macOS `HOTKEY_BINDINGS` at
-            // `platform/macos/observer.rs`). The mod_mask is synthesized at
-            // keypress time via `build_mod_mask()` so e.g. `Ctrl+Shift+F5`
-            // only matches when both modifiers are held.
-            // A held trigger auto-repeats; only its first press may toggle.
-            let is_repeat = PRESSED_KEYS
+            let repeat = PRESSED_KEYS
                 .lock()
                 .is_ok_and(|mut pressed| !pressed.get_or_insert_default().insert(keycode));
-            if is_repeat {
-                return CallNextHookEx(None, ncode, wparam, lparam);
+            let decision = with_hotkeys(|table| table.key_down(keycode, mods, repeat, WIN_MASK));
+            if let (Some(action), Some(tx)) = (decision.action, STATE_TX.get()) {
+                let _ = tx.try_send(action.into());
             }
-            if let Ok(bindings) = get_hotkey_bindings().try_lock() {
-                let mod_mask = build_mod_mask();
-                for binding in bindings.iter() {
-                    if crate::hotkey::matches(
-                        binding.keycode,
-                        binding.modifiers,
-                        keycode,
-                        mod_mask,
-                        crate::hotkey::WIN_MASK,
-                    ) {
-                        if let Some(tx) = STATE_TX.get() {
-                            let _ = tx.try_send(crate::state::Intent::ToggleMacroHotkey(
-                                binding.macro_id,
-                            ));
-                        }
-                        break;
-                    }
+            if decision.swallow {
+                const ALT_OR_WIN: u64 = 0x1 | 0x8;
+                if decision.action.is_some() && mods & ALT_OR_WIN != 0 {
+                    mask_lone_modifier();
                 }
+                return SWALLOW;
             }
         }
     }
@@ -644,18 +561,21 @@ pub fn initialize_hook() -> bool {
 #[cfg(target_os = "windows")]
 mod tests {
     use super::*;
+    use crate::hotkey::{HotkeyAction, HotkeyBinding};
     use crate::state::Intent;
+    use uuid::Uuid;
 
     fn key_is_down(vk: u16) -> bool {
         std::thread::sleep(std::time::Duration::from_millis(50));
         (unsafe { GetAsyncKeyState(i32::from(vk)) } as u16 & 0x8000) != 0
     }
 
-    /// Feed the hook what Windows sends for a physical key.
-    fn physical_key(vk: u16, message: u32) {
+    /// Feed the hook what Windows sends for a physical key. Returns whether it was
+    /// kept from other apps.
+    fn physical_key(vk: u16, message: u32) -> bool {
         let event = KBDLLHOOKSTRUCT { vkCode: u32::from(vk), ..Default::default() };
         let lparam = LPARAM(&event as *const _ as isize);
-        unsafe { hook_callback(0, WPARAM(message as usize), lparam) };
+        unsafe { hook_callback(0, WPARAM(message as usize), lparam) == SWALLOW }
     }
 
     /// Runs against the real OS key state. One test, because that state and the
@@ -677,20 +597,27 @@ mod tests {
         let (tx, mut rx) = tokio::sync::mpsc::channel(8);
         set_state_tx(tx);
         let macro_id = Uuid::new_v4();
-        update_hotkey_bindings(vec![WindowsHotkeyBinding { keycode: F, modifiers: 0x2, macro_id }]);
+        crate::hotkey::update_hotkeys(
+            vec![HotkeyBinding {
+                keycode: F,
+                modifiers: 0x2,
+                action: HotkeyAction::ToggleMacro(macro_id),
+            }],
+            true,
+        );
         let mut toggled = || matches!(rx.try_recv(), Ok(Intent::ToggleMacroHotkey(id)) if id == macro_id);
 
-        physical_key(F, WM_KEYDOWN);
+        assert!(!physical_key(F, WM_KEYDOWN), "hid a plain key press");
         assert!(!toggled(), "fired without its modifier");
-        physical_key(F, WM_KEYUP);
+        assert!(!physical_key(F, WM_KEYUP));
 
         input.inject_key(CTRL, true);
         assert!(key_is_down(CTRL));
-        physical_key(F, WM_KEYDOWN);
+        assert!(physical_key(F, WM_KEYDOWN), "Ctrl+F reached other apps");
         assert!(toggled(), "Ctrl+F did not fire");
-        physical_key(F, WM_KEYDOWN);
+        assert!(physical_key(F, WM_KEYDOWN), "auto-repeat reached other apps");
         assert!(!toggled(), "auto-repeat fired again");
-        physical_key(F, WM_KEYUP);
+        assert!(physical_key(F, WM_KEYUP), "its key-up reached other apps");
         physical_key(F, WM_KEYDOWN);
         assert!(toggled(), "second press did not fire");
         physical_key(F, WM_KEYUP);
@@ -701,6 +628,11 @@ mod tests {
         assert!(!toggled(), "Ctrl+Shift+F fired the Ctrl+F hotkey");
         physical_key(F, WM_KEYUP);
         input.flush_held_inputs();
+
+        // Clicking a fixed spot takes the cursor there.
+        input.inject_mouse_button(MouseButton::Center, true, 1, Some((40.0, 60.0)));
+        input.inject_mouse_button(MouseButton::Center, false, 1, Some((40.0, 60.0)));
+        assert_eq!(cursor_position(), Some((40.0, 60.0)));
 
         assert!(list_running_apps_impl().is_ok());
     }

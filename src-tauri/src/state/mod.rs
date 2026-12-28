@@ -2,10 +2,16 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::Arc;
 use tokio::sync::mpsc;
+use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::hotkey::{HotkeyAction, HotkeyBinding};
 use crate::persistence::{ProfileData, ProfileManager};
 use crate::platform::InputProvider;
+use crate::settings::{Settings, SettingsStore};
+
+mod runs;
+use runs::Runs;
 
 // ── MouseButton mapping ─────────────────────────────────────────
 // state::MouseButton (serializable) → platform::MouseButton (injection)
@@ -89,6 +95,43 @@ pub enum TriggerMode {
     Hold,
 }
 
+/// A spot on the screen, in the coordinates of `platform::cursor_position`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct Position {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// How a macro clicks, beyond what and how often. The defaults change nothing,
+/// so profiles from before 2.2 behave as they did.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MacroOptions {
+    /// Vary each interval at random by up to this much either way.
+    pub jitter_percent: u8,
+    /// Repeating mouse actions click twice each time.
+    pub double_click: bool,
+    /// Click here instead of wherever the cursor is.
+    pub position: Option<Position>,
+    /// Switch the macro off after it has fired this often.
+    pub max_count: Option<u32>,
+    /// Switch the macro off after it has run this long.
+    pub max_duration_ms: Option<u64>,
+}
+
+impl MacroOptions {
+    pub const MAX_JITTER_PERCENT: u8 = 50;
+
+    /// Values from the UI or a hand-edited profile, made safe to run with.
+    pub fn sanitized(mut self) -> Self {
+        self.jitter_percent = self.jitter_percent.min(Self::MAX_JITTER_PERCENT);
+        self.position = self.position.filter(|p| p.x.is_finite() && p.y.is_finite());
+        self.max_count = self.max_count.filter(|&n| n > 0);
+        self.max_duration_ms = self.max_duration_ms.filter(|&ms| ms > 0);
+        self
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MacroConfig {
     pub id: Uuid,
@@ -122,6 +165,8 @@ pub struct MacroConfig {
     /// registration reads `trigger_key` only.
     #[serde(default)]
     pub legacy_trigger_key: Option<u16>,
+    #[serde(default)]
+    pub options: MacroOptions,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,6 +205,8 @@ pub struct AppState {
     /// macro was switched off on launch.
     #[serde(default)]
     pub recovered_from_emergency: bool,
+    #[serde(default)]
+    pub settings: Settings,
 }
 
 fn default_profile_name() -> String {
@@ -179,6 +226,7 @@ impl Default for AppState {
             profile_error: None,
             save_error: None,
             recovered_from_emergency: false,
+            settings: Settings::default(),
         }
     }
 }
@@ -221,8 +269,11 @@ pub enum Intent {
         Option<String>, // target_app
         Option<u16>,    // trigger_key
         Option<u64>,    // trigger_modifiers
+        MacroOptions,
         tokio::sync::oneshot::Sender<Result<(), String>>,
     ),
+    /// Replace the app-wide settings. `Err` leaves them as they were.
+    UpdateSettings(Settings, tokio::sync::oneshot::Sender<Result<(), String>>),
     /// UX-11: Bind a trigger key for an existing macro. The oneshot sender
     /// carries the conflict result back to the IPC caller — `Ok(())` if the
     /// slot was free or this macro already owned it, `Err(msg)` otherwise.
@@ -267,6 +318,8 @@ pub struct StateActor {
     app_handle: tauri::AppHandle,
     /// RELY-04: injected for auto-save to the default profile.
     profile_mgr: Arc<ProfileManager>,
+    settings_store: SettingsStore,
+    runs: Runs,
     /// Platform-specific input provider for actual event injection.
     #[cfg(target_os = "macos")]
     input_provider: crate::platform::macos::MacInputProvider,
@@ -350,6 +403,13 @@ pub(crate) fn checked_trigger(
     // exact runtime match never fire.
     let mods =
         crate::hotkey::validate_trigger(key, trigger_modifiers, crate::hotkey::NATIVE_MASK)?;
+    if state.settings.engine_hotkey.is_some_and(|h| {
+        crate::hotkey::matches(h.key, h.modifiers, key, mods, crate::hotkey::NATIVE_MASK)
+    }) {
+        return Err(format!(
+            "Key (keycode {key}) already switches AutoMux on and off. Pick a different key."
+        ));
+    }
     resolve_trigger_key_update(state, id, Some(key), Some(mods)).map_err(|other| {
         let name = state.macros.get(&other).map_or("another macro", |m| m.name.as_str());
         format!(
@@ -358,13 +418,31 @@ pub(crate) fn checked_trigger(
     })
 }
 
+/// Validate new settings against the current macros.
+pub(crate) fn checked_settings(state: &AppState, mut new: Settings) -> Result<Settings, String> {
+    if let Some(hotkey) = &mut new.engine_hotkey {
+        let mask = crate::hotkey::NATIVE_MASK;
+        hotkey.modifiers = crate::hotkey::validate_trigger(hotkey.key, hotkey.modifiers, mask)?;
+        // No macro has the nil id, so this compares with all of them.
+        let owner = check_trigger_key_conflict(state, Uuid::nil(), hotkey.key, hotkey.modifiers);
+        if let Some(mac) = owner.and_then(|id| state.macros.get(&id)) {
+            return Err(format!(
+                "Key (keycode {}) is already assigned to \"{}\". Pick a different key.",
+                hotkey.key, mac.name
+            ));
+        }
+    }
+    Ok(new)
+}
+
 const MACRO_GONE: &str = "This macro no longer exists.";
 
-/// Older versions saved intervals below today's minimum. Raise them on load, so
-/// the UI shows the rate the macro really runs at.
-fn clamp_intervals(mac: &mut MacroConfig) {
+/// Older versions saved intervals below today's minimum, and a profile can be
+/// edited by hand. Fix values on load, so the UI shows what the macro really does.
+fn sanitize_macro(mac: &mut MacroConfig) {
     use crate::scheduler::clamp_interval_ms;
     mac.interval_ms = clamp_interval_ms(mac.interval_ms);
+    mac.options = mac.options.sanitized();
     for step in &mut mac.sequence.steps {
         if let ActionStep::InterleavedInterval { interval_ms, .. } = step {
             *interval_ms = clamp_interval_ms(*interval_ms);
@@ -522,55 +600,31 @@ pub(crate) fn recompute_conflicts(state: &mut AppState) {
     state.conflicts = conflicts;
 }
 
-/// UX-11: Build the platform's `HotkeyBinding` Vec from the current macro
-/// set. Mirrors the data path of `reevaluate_all_macros` for the per-binding
-/// registry — the StateActor is the source of truth, the platform static is
-/// a write-only mirror.
-///
-/// Only macros with a `trigger_key` are included (macros with no key don't
-/// participate in the hotkey registry). The returned Vec replaces the
-/// platform's `HOTKEY_BINDINGS` entirely on every bind/unbind (RESEARCH.md
-/// R-4 — keeps the registry simple, replace is cheap for typical configs).
-#[cfg(target_os = "macos")]
-pub(crate) fn build_hotkey_bindings_vec(
-    macros: &HashMap<Uuid, MacroConfig>,
-) -> Vec<crate::platform::macos::observer::HotkeyBinding> {
-    use crate::platform::macos::observer::{HotkeyAction, HotkeyBinding};
-    macros
-        .values()
-        .filter_map(|mac| {
-            mac.trigger_key.map(|key| HotkeyBinding {
-                keycode: key,
-                modifiers: mac.trigger_modifiers,
-                action: HotkeyAction::ToggleMacro(mac.id),
-            })
+/// Every live hotkey. The engine's comes first: a loaded profile may use the same
+/// chord for a macro, and the one that can stop everything has to win.
+pub(crate) fn build_hotkey_bindings(state: &AppState) -> Vec<HotkeyBinding> {
+    let engine = state.settings.engine_hotkey.map(|h| HotkeyBinding {
+        keycode: h.key,
+        modifiers: h.modifiers,
+        action: HotkeyAction::ToggleEngine,
+    });
+    let macros = state.macros.values().filter_map(|mac| {
+        mac.trigger_key.map(|key| HotkeyBinding {
+            keycode: key,
+            modifiers: mac.trigger_modifiers,
+            action: HotkeyAction::ToggleMacro(mac.id),
         })
-        .collect()
+    });
+    engine.into_iter().chain(macros).collect()
 }
 
-#[cfg(target_os = "windows")]
-pub(crate) fn build_hotkey_bindings_vec(
-    macros: &HashMap<Uuid, MacroConfig>,
-) -> Vec<crate::platform::windows::WindowsHotkeyBinding> {
-    macros
-        .values()
-        .filter_map(|mac| {
-            mac.trigger_key.map(|key| crate::platform::windows::WindowsHotkeyBinding {
-                keycode: key,
-                modifiers: mac.trigger_modifiers,
-                macro_id: mac.id,
-            })
-        })
-        .collect()
-}
-
-/// On non-{macos,windows} hosts the bind registry is a no-op — the host
-/// is unsupported but the StateActor's BindHotkey handler must still compile
-/// and return `Ok(())` so the IPC layer doesn't break. Returns an empty Vec
-/// that the cfg-gated platform dispatch ignores.
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-pub(crate) fn build_hotkey_bindings_vec<T>(_macros: &HashMap<Uuid, MacroConfig>) -> Vec<T> {
-    Vec::new()
+impl From<HotkeyAction> for Intent {
+    fn from(action: HotkeyAction) -> Self {
+        match action {
+            HotkeyAction::ToggleMacro(id) => Intent::ToggleMacroHotkey(id),
+            HotkeyAction::ToggleEngine => Intent::ToggleEngineHotkey,
+        }
+    }
 }
 
 /// Store an already-checked trigger. Binding a real key clears the "needs a
@@ -594,6 +648,7 @@ impl StateActor {
         action_rx: mpsc::Receiver<crate::scheduler::ActionReady>,
         app_handle: tauri::AppHandle,
         profile_mgr: Arc<ProfileManager>,
+        settings_store: SettingsStore,
     ) -> Self {
         Self {
             state: AppState::default(),
@@ -602,6 +657,8 @@ impl StateActor {
             action_rx,
             app_handle,
             profile_mgr,
+            settings_store,
+            runs: Runs::default(),
             #[cfg(target_os = "macos")]
             input_provider: crate::platform::macos::MacInputProvider::new(),
             #[cfg(target_os = "windows")]
@@ -610,7 +667,10 @@ impl StateActor {
     }
 
     pub async fn run(mut self) {
+        let mut stats_tick = tokio::time::interval(std::time::Duration::from_millis(500));
+        stats_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
+            let deadline = self.next_deadline();
             tokio::select! {
                 biased;
 
@@ -624,9 +684,29 @@ impl StateActor {
                     }
                 }
 
+                // A macro has run for as long as it may. Before the actions, so a
+                // fast macro cannot keep pushing its own end back.
+                Some(id) = async {
+                    match deadline {
+                        Some((at, id)) => {
+                            tokio::time::sleep_until(at).await;
+                            Some(id)
+                        }
+                        None => None,
+                    }
+                } => {
+                    self.finish_macro(id).await;
+                }
+
                 // Priority 2: Two-Phase Action Dispatch from the scheduler.
                 Some(action) = self.action_rx.recv() => {
-                    self.handle_action(action);
+                    if let Some(finished) = self.handle_action(action) {
+                        self.finish_macro(finished).await;
+                    }
+                }
+
+                _ = stats_tick.tick(), if self.runs.any_running() => {
+                    self.emit_stats(self.runs.running_stats(Instant::now()));
                 }
 
                 // Both channels closed — shutdown.
@@ -635,10 +715,37 @@ impl StateActor {
         }
     }
 
-    /// Two-Phase Dispatch: validate targeting rules, then inject.
+    /// The first moment a running macro reaches its "stop after" time.
+    fn next_deadline(&self) -> Option<(Instant, Uuid)> {
+        self.state
+            .macros
+            .values()
+            .filter_map(|mac| Some((self.runs.deadline(&mac.id, &mac.options)?, mac.id)))
+            .min()
+    }
+
+    /// Switch off a macro that reached its own limit.
+    async fn finish_macro(&mut self, id: Uuid) {
+        // Taken first: switching it off forgets the run.
+        let stats = self.runs.stats(&id, true, Instant::now());
+        if set_enabled(&mut self.state, id, false).is_ok() {
+            self.commit_change().await;
+            self.broadcast_state();
+        }
+        self.runs.forget(&id);
+        self.emit_stats(stats.into_iter().collect());
+    }
+
+    fn emit_stats(&self, stats: Vec<runs::RunStats>) {
+        use tauri::Emitter;
+        let _ = self.app_handle.emit("macro-stats", stats);
+    }
+
+    /// Two-Phase Dispatch: validate targeting rules, then inject. Returns the
+    /// macro if this action was the last one its "stop after" count allows.
     /// @safety-officer: This is the ONLY site where input injection occurs.
     /// The scheduler is never allowed to inject directly.
-    fn handle_action(&self, action: crate::scheduler::ActionReady) {
+    fn handle_action(&mut self, action: crate::scheduler::ActionReady) -> Option<Uuid> {
         use crate::scheduler::ActionType;
 
         // 09-11 gap-closure (Gap 1): consult the pure gate-decision helper.
@@ -647,7 +754,7 @@ impl StateActor {
         // unwanted NEW input. New-input actions (Interval / HoldStart)
         // still go through Gate 1/2/3 exactly as before.
         if !action_should_inject(&self.state, &action.action_type, action.macro_id) {
-            return;
+            return None;
         }
 
         // Ticks that queued up while this task was busy (e.g. a slow disk
@@ -655,7 +762,7 @@ impl StateActor {
         if matches!(action.action_type, ActionType::Interval(_))
             && action.fired_at.elapsed() > MAX_TICK_AGE
         {
-            return;
+            return None;
         }
 
         // ── Gates passed (or bypassed for a release) — dispatch injection ──
@@ -670,49 +777,36 @@ impl StateActor {
             eprintln!("[Action] macro={} {:?}", macro_name, action.action_type);
         }
 
+        // Missing only for the release of a macro that was just deleted.
+        let options =
+            self.state.macros.get(&action.macro_id).map(|m| m.options).unwrap_or_default();
         match &action.action_type {
             ActionType::Interval(input) => {
-                // Click: press then immediately release.
-                self.inject_input(input, true);
-                self.inject_input(input, false);
+                let twice = options.double_click && matches!(input, InputEvent::MouseButton(_));
+                for click in 1..=if twice { 2 } else { 1 } {
+                    self.inject_input(input, true, click, options.position);
+                    self.inject_input(input, false, click, options.position);
+                }
+                let last = self.runs.record(action.macro_id, &options, Instant::now());
+                return last.then_some(action.macro_id);
             }
-            ActionType::HoldStart(input) => {
-                self.inject_input(input, true);
-            }
-            ActionType::HoldRelease(input) => {
-                self.inject_input(input, false);
-            }
+            ActionType::HoldStart(input) => self.inject_input(input, true, 1, options.position),
+            // Wherever the cursor is by now: moving it back would be a surprise.
+            ActionType::HoldRelease(input) => self.inject_input(input, false, 1, None),
         }
+        None
     }
 
     /// Translate a platform-agnostic InputEvent into a real OS event.
-    fn inject_input(&self, input: &InputEvent, is_down: bool) {
+    fn inject_input(&self, input: &InputEvent, is_down: bool, click: u8, at: Option<Position>) {
         match input {
-            InputEvent::Key(keycode) => {
-                self.input_provider.inject_key(*keycode, is_down);
-            }
-            InputEvent::MouseButton(btn) => {
-                // For mouse clicks, we use inject_mouse_click which sends
-                // both down+up. For holds, we use inject_key-style approach.
-                // The InputProvider trait currently bundles down+up in
-                // inject_mouse_click, so for sustained holds we need
-                // raw key/button handling. Use inject_key with a
-                // virtual mouse-button keycode mapped at the platform layer.
-                //
-                // For now, we use a simple approach: inject_mouse_click
-                // at the current cursor position for the full press+release
-                // cycle (intervals), and for holds we track via the platform.
-                let platform_btn: crate::platform::MouseButton = (*btn).into();
-                if is_down {
-                    // For sustained holds and the "down" half of intervals,
-                    // we post a raw mouse-down event.
-                    self.input_provider
-                        .inject_mouse_button_raw(platform_btn, true);
-                } else {
-                    self.input_provider
-                        .inject_mouse_button_raw(platform_btn, false);
-                }
-            }
+            InputEvent::Key(keycode) => self.input_provider.inject_key(*keycode, is_down),
+            InputEvent::MouseButton(button) => self.input_provider.inject_mouse_button(
+                (*button).into(),
+                is_down,
+                click,
+                at.map(|p| (p.x, p.y)),
+            ),
         }
     }
 
@@ -736,6 +830,7 @@ impl StateActor {
                     Ok((key, mods)) => {
                         config.trigger_key = key;
                         config.trigger_modifiers = mods;
+                        sanitize_macro(&mut config);
                         self.state.macros.insert(new_id, config);
                         self.commit_change().await;
                         Ok(new_id)
@@ -745,6 +840,7 @@ impl StateActor {
             }
             Intent::RemoveMacro(id) => {
                 self.state.macros.remove(&id);
+                self.runs.forget(&id);
                 let _ = self
                     .scheduler_tx
                     .send(crate::scheduler::SchedulerIntent::StopMacro(id))
@@ -752,8 +848,7 @@ impl StateActor {
                 // UX-12: a removed macro may have been a member of one or
                 // more conflict groups — recompute so the warning disappears
                 // (or shrinks) on the next state-changed event.
-                recompute_conflicts(&mut self.state);
-                self.auto_save().await;
+                self.commit_change().await;
             }
             Intent::SetMacroEnabled(id, enabled, reply) => {
                 let result = set_enabled(&mut self.state, id, enabled);
@@ -781,7 +876,7 @@ impl StateActor {
                     .await;
                 let _ = reply.send(result);
             }
-            Intent::UpdateMacro(id, name, sequence, trigger_mode, target_app, trigger_key, trigger_modifiers, reply) => {
+            Intent::UpdateMacro(id, name, sequence, trigger_mode, target_app, trigger_key, trigger_modifiers, options, reply) => {
                 // UX-09: on Err nothing is mutated, so the edit form can stay
                 // open with the user's unsaved changes intact.
                 let trigger =
@@ -794,10 +889,27 @@ impl StateActor {
                         mac.sequence = sequence;
                         mac.trigger_mode = trigger_mode;
                         mac.target_app = target_app;
+                        mac.options = options;
                         write_trigger(mac, key, mods);
+                        sanitize_macro(mac);
+                        self.runs.forget(&id);
                         self.commit_change().await;
                         Ok(())
                     }
+                };
+                let _ = reply.send(result);
+            }
+            Intent::UpdateSettings(settings, reply) => {
+                let result = match checked_settings(&self.state, settings) {
+                    Ok(settings) => {
+                        let saved = self.settings_store.save(&settings).await;
+                        if saved.is_ok() {
+                            self.state.settings = settings;
+                            self.reevaluate_all_macros().await;
+                        }
+                        saved
+                    }
+                    Err(msg) => Err(msg),
                 };
                 let _ = reply.send(result);
             }
@@ -855,9 +967,8 @@ impl StateActor {
                         .scheduler_tx
                         .send(crate::scheduler::SchedulerIntent::StopAll)
                         .await;
-                } else {
-                    self.reevaluate_all_macros().await;
                 }
+                self.reevaluate_all_macros().await;
                 self.auto_save().await;
             }
             Intent::UpdateSequence(id, sequence) => {
@@ -942,7 +1053,7 @@ impl StateActor {
     ) -> Result<ProfileData, String> {
         let mut profile = self.profile_mgr.load_profile(name).await?;
         for mac in profile.macros.values_mut() {
-            clamp_intervals(mac);
+            sanitize_macro(mac);
             if disable_all {
                 mac.enabled = false;
             }
@@ -951,6 +1062,7 @@ impl StateActor {
             .scheduler_tx
             .send(crate::scheduler::SchedulerIntent::StopAll)
             .await;
+        self.runs = Runs::default();
         self.state.macros = profile
             .macros
             .values()
@@ -986,6 +1098,7 @@ impl StateActor {
     }
 
     async fn restore_session(&mut self, after_emergency_stop: bool) {
+        self.state.settings = self.settings_store.load().await;
         let mut name = self.profile_mgr.last_active_profile().await;
         if !self.profile_mgr.profile_exists(&name) {
             name = default_profile_name();
@@ -1015,47 +1128,38 @@ impl StateActor {
         }
     }
 
-    async fn reevaluate_all_macros(&self) {
-        // CR-01 fix: HOTKEY_BINDINGS is the single source of truth for hotkey
-        // dispatch (the richer, action-typed Phase-8 registry). Refresh it here,
-        // unconditionally and BEFORE the engine-active early-return below, so it
-        // stays current on every trigger_key mutation (AddMacro, SetMacroTriggerKey,
-        // BindHotkey, UnbindHotkey, LoadProfile, RemoveMacro all call this method)
-        // independent of engine on/off state. This is the sole registry-refresh
-        // site for comprehensive coverage — the second, redundant registry that
-        // used to be populated below is removed entirely.
-        let bindings = build_hotkey_bindings_vec(&self.state.macros);
-        #[cfg(target_os = "macos")]
-        {
-            crate::platform::macos::observer::update_hotkey_bindings(bindings);
-        }
-        #[cfg(target_os = "windows")]
-        {
-            crate::platform::windows::update_hotkey_bindings(bindings);
-        }
+    /// Bring the hotkeys and the scheduler in line with the current state.
+    async fn reevaluate_all_macros(&mut self) {
+        // The only place that refreshes the hotkey table, and also while the
+        // engine is off: its own hotkey has to work then.
+        let engine_on = self.state.engine_active && !self.state.emergency_stop_active;
+        crate::hotkey::update_hotkeys(build_hotkey_bindings(&self.state), engine_on);
 
-        if self.state.emergency_stop_active || !self.state.engine_active {
+        let now = Instant::now();
+        // Switched off (or gone) means the next run counts from zero.
+        let macros = &self.state.macros;
+        self.runs.retain(|id| macros.get(id).is_some_and(|mac| mac.enabled));
+        if !engine_on {
+            self.runs.pause_all(now);
             return;
         }
 
         for mac in self.state.macros.values() {
-            if mac.enabled && target_matches(&self.state, mac) {
-                let _ = self
-                    .scheduler_tx
-                    .send(crate::scheduler::SchedulerIntent::StartMacro(mac.clone()))
-                    .await;
+            let run = mac.enabled && target_matches(&self.state, mac);
+            self.runs.set_running(mac.id, run, now);
+            let intent = if run {
+                crate::scheduler::SchedulerIntent::StartMacro(mac.clone())
             } else {
-                let _ = self
-                    .scheduler_tx
-                    .send(crate::scheduler::SchedulerIntent::StopMacro(mac.id))
-                    .await;
-            }
+                crate::scheduler::SchedulerIntent::StopMacro(mac.id)
+            };
+            let _ = self.scheduler_tx.send(intent).await;
         }
     }
 
     fn broadcast_state(&self) {
         use tauri::Emitter;
         let _ = self.app_handle.emit("state-changed", &self.state);
+        crate::tray::show_engine_state(&self.app_handle, self.state.engine_active);
     }
 
     /// Persist the current macro set to the active profile. The outcome lands
@@ -1109,6 +1213,7 @@ mod tests {
             trigger_modifiers,
             trigger_mode: TriggerMode::Pulse,
             legacy_trigger_key: None,
+            options: MacroOptions::default(),
         }
     }
 
@@ -1140,7 +1245,7 @@ mod tests {
         assert!(!state.macros[&id].enabled);
         assert!(set_enabled(&mut state, id, false).is_ok());
         #[cfg(any(target_os = "macos", target_os = "windows"))]
-        assert!(build_hotkey_bindings_vec(&state.macros).is_empty());
+        assert!(build_hotkey_bindings(&state).is_empty());
 
         // Rebinding clears the flag but leaves the macro off; clearing does neither.
         let mac = state.macros.get_mut(&id).unwrap();
@@ -1180,7 +1285,7 @@ mod tests {
         };
         let mut mac = make_macro(Uuid::new_v4(), "fast", None, 0, sequence);
         mac.interval_ms = 1;
-        clamp_intervals(&mut mac);
+        sanitize_macro(&mut mac);
         assert_eq!(mac.interval_ms, 50);
         let intervals: Vec<u64> = mac
             .sequence
@@ -1699,6 +1804,7 @@ mod tests {
             trigger_modifiers: 0,
             trigger_mode: TriggerMode::Pulse,
             legacy_trigger_key: None,
+            options: MacroOptions::default(),
         };
         state.macros.insert(id_a, mk(id_a));
         state.macros.insert(id_b, mk(id_b));
@@ -1798,7 +1904,7 @@ mod tests {
         );
     }
 
-    /// CR-01 regression test: `build_hotkey_bindings_vec` — the sole
+    /// CR-01 regression test: `build_hotkey_bindings` — the sole
     /// registry-build function feeding `HOTKEY_BINDINGS` (the single source
     /// of truth after the 09-10 gap-closure) — emits exactly ONE binding per
     /// macro that has a `trigger_key`, and zero for a macro with none. This
@@ -1814,7 +1920,7 @@ mod tests {
             make_macro(id_a, "alpha", Some(96), 0, ActionSequence::default()),
         );
 
-        let bindings = build_hotkey_bindings_vec(&state.macros);
+        let bindings = build_hotkey_bindings(&state);
         assert_eq!(
             bindings.len(),
             1,
@@ -1828,7 +1934,7 @@ mod tests {
             make_macro(id_b, "beta", None, 0, ActionSequence::default()),
         );
 
-        let bindings = build_hotkey_bindings_vec(&state.macros);
+        let bindings = build_hotkey_bindings(&state);
         assert_eq!(
             bindings.len(),
             1,
@@ -1919,5 +2025,57 @@ mod tests {
             !action_should_inject(&gated_state, &ActionType::HoldStart(input), id),
             "HoldStart must remain gated — the bypass must not leak into new-input dispatch"
         );
+    }
+
+    // ── 2.2: options and settings ──
+
+    #[test]
+    fn macros_from_older_profiles_get_neutral_options() {
+        let mut json = serde_json::to_value(make_macro(
+            Uuid::new_v4(), "old", None, 0, ActionSequence::default(),
+        ))
+        .unwrap();
+        json.as_object_mut().unwrap().remove("options");
+        let mac: MacroConfig = serde_json::from_value(json).unwrap();
+        assert_eq!(mac.options, MacroOptions::default());
+    }
+
+    #[test]
+    fn unusable_option_values_are_fixed() {
+        let options = MacroOptions {
+            jitter_percent: 200,
+            position: Some(Position { x: f64::NAN, y: 1.0 }),
+            max_count: Some(0),
+            max_duration_ms: Some(0),
+            double_click: true,
+        };
+        let expected =
+            MacroOptions { jitter_percent: 50, double_click: true, ..Default::default() };
+        assert_eq!(options.sanitized(), expected);
+    }
+
+    #[test]
+    fn engine_hotkey_and_macro_hotkeys_cannot_collide() {
+        use crate::settings::Hotkey;
+        let mods = crate::hotkey::NATIVE_MASK & 0xC_0002; // Ctrl + Option, or Ctrl
+        let mut state = AppState::default();
+        let id = Uuid::new_v4();
+        state
+            .macros
+            .insert(id, make_macro(id, "Farm", Some(3), mods, ActionSequence::default()));
+        let with_key = |key, modifiers| Settings {
+            engine_hotkey: Some(Hotkey { key, modifiers }),
+            ..Default::default()
+        };
+
+        assert!(checked_settings(&state, with_key(3, mods)).unwrap_err().contains("Farm"));
+        assert!(checked_settings(&state, with_key(5, 0)).is_err(), "needs a modifier");
+        state.settings = checked_settings(&state, with_key(5, mods)).unwrap();
+        assert!(checked_trigger(&state, id, Some(5), mods).is_err());
+        assert!(checked_trigger(&state, id, Some(6), mods).is_ok());
+
+        // A loaded profile can still bring a duplicate; the engine's is found first.
+        state.macros.get_mut(&id).unwrap().trigger_key = Some(5);
+        assert_eq!(build_hotkey_bindings(&state)[0].action, HotkeyAction::ToggleEngine);
     }
 }

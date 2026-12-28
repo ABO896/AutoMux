@@ -3,7 +3,10 @@ pub mod ipc;
 pub mod persistence;
 pub mod platform;
 pub mod scheduler;
+pub mod settings;
 pub mod state;
+pub mod tray;
+pub mod update;
 
 use persistence::ProfileManager;
 use scheduler::{Scheduler, SchedulerIntent};
@@ -25,15 +28,20 @@ pub fn run() {
     // first, so a second copy exits before it sets anything up.
     #[cfg(target_os = "windows")]
     let builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-        if let Some(window) = app.get_webview_window("main") {
-            let _ = window.unminimize();
-            let _ = window.show();
-            let _ = window.set_focus();
-        }
+        tray::show_window(app);
     }));
 
     builder
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if settings::close_to_tray() {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+            }
+        })
         .setup(|app| {
             let (state_tx, state_rx) = mpsc::channel::<Intent>(100);
             let (sched_tx, sched_rx) = mpsc::channel::<SchedulerIntent>(100);
@@ -43,6 +51,9 @@ pub fn run() {
             // ── Task 5.1: Initialize ProfileManager ──
             let profile_mgr = Arc::new(ProfileManager::from_app_handle(app.handle())?);
             app.manage(profile_mgr.clone());
+            let settings_store = settings::SettingsStore::new(app.path().app_data_dir()?);
+            app.manage(ipc::FullSize::default());
+            app.manage(update::PendingUpdate::default());
 
             // ── Startup Restoration (RELY-04) ──
             // The first intent queued, so the UI's initial get_state sees the result.
@@ -59,7 +70,7 @@ pub fn run() {
 
             // Spawn the State Actor
             let app_handle = app.handle().clone();
-            let actor = StateActor::new(state_rx, sched_tx, action_rx, app_handle, profile_mgr.clone());
+            let actor = StateActor::new(state_rx, sched_tx, action_rx, app_handle, profile_mgr, settings_store);
             tauri::async_runtime::spawn(async move {
                 actor.run().await;
             });
@@ -67,6 +78,10 @@ pub fn run() {
             // Make the sender available to Tauri commands
             let state_manager = StateManager::new(state_tx.clone());
             app.manage(state_manager);
+            // Not worth failing to start over.
+            if let Err(e) = tray::create(app.handle()) {
+                eprintln!("[Tray] could not create the icon: {e}");
+            }
 
             // Wire the state sender into the platform observer so
             // the callback can dispatch Intents.
@@ -100,6 +115,11 @@ pub fn run() {
             ipc::unbind_hotkey,
             ipc::toggle_engine,
             ipc::set_capture_active,
+            ipc::update_settings,
+            ipc::get_cursor_position,
+            ipc::set_mini_mode,
+            update::check_for_update,
+            update::install_update,
             ipc::request_accessibility,
             ipc::request_input_monitoring,
             ipc::check_accessibility,
@@ -119,13 +139,12 @@ pub fn run() {
         ])
         .build(tauri::generate_context!())
         .expect("error while running tauri application")
-        .run(|_app, event| {
+        .run(|_app, event| match event {
             // Quitting while a Hold macro runs must not leave its key held down.
-            if let tauri::RunEvent::Exit = event {
-                #[cfg(target_os = "macos")]
-                platform::release_all_before_exit(platform::macos::MacInputProvider::release);
-                #[cfg(target_os = "windows")]
-                platform::release_all_before_exit(platform::windows::WindowsInputProvider::release);
-            }
+            tauri::RunEvent::Exit => platform::release_held_before_exit(),
+            // The Dock icon was clicked while the window is hidden.
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Reopen { has_visible_windows: false, .. } => tray::show_window(_app),
+            _ => {}
         });
 }

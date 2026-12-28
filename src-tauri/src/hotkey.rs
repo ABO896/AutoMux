@@ -9,6 +9,8 @@
 
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
+use uuid::Uuid;
 
 /// macOS modifier mask: CGEventFlagShift (0x20000) | Control (0x40000) |
 /// Alternate (0x80000) | Command (0x100000). Values pinned by
@@ -168,7 +170,8 @@ pub enum KeyDownOutcome {
 /// Swallowed-key state machine. Owned per platform module — not a global.
 #[derive(Debug, Clone, Default)]
 pub struct SwallowedKeys {
-    keys: HashSet<u16>,
+    // `None` is empty; it lets the live table be a plain static.
+    keys: Option<HashSet<u16>>,
 }
 
 impl SwallowedKeys {
@@ -179,11 +182,12 @@ impl SwallowedKeys {
     /// Key-down step. `swallow` is the result of `should_swallow` for a fresh
     /// press. A keycode already recorded is an auto-repeat (D-11).
     pub fn key_down(&mut self, keycode: u16, swallow: bool) -> KeyDownOutcome {
-        if self.keys.contains(&keycode) {
+        let keys = self.keys.get_or_insert_default();
+        if keys.contains(&keycode) {
             return KeyDownOutcome::SwallowNoFire;
         }
         if swallow {
-            self.keys.insert(keycode);
+            keys.insert(keycode);
             KeyDownOutcome::SwallowAndFire
         } else {
             KeyDownOutcome::PassThrough
@@ -192,13 +196,102 @@ impl SwallowedKeys {
 
     /// Key-up step: decided by keycode alone, never modifiers (D-10).
     pub fn key_up(&mut self, keycode: u16) -> bool {
-        self.keys.remove(&keycode)
+        self.keys.get_or_insert_default().remove(&keycode)
     }
 
     /// Empty the set (tap/hook re-initialization) so no key is stranded.
     pub fn reset(&mut self) {
-        self.keys.clear();
+        self.keys = None;
     }
+}
+
+// ── Live hotkey table ─────────────────────────────────────────────────────
+
+/// What a hotkey does when pressed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HotkeyAction {
+    ToggleMacro(Uuid),
+    ToggleEngine,
+}
+
+/// A registered global hotkey: keycode + native modifier bits → action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HotkeyBinding {
+    pub keycode: u16,
+    pub modifiers: u64,
+    pub action: HotkeyAction,
+}
+
+/// What the keyboard hook does with one key event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyDecision {
+    /// Keep the event from reaching the app in front.
+    pub swallow: bool,
+    pub action: Option<HotkeyAction>,
+}
+
+/// Everything a keyboard hook needs to judge a key press. Rebuilt by the
+/// StateActor on every change; both platforms' hooks read it.
+#[derive(Debug, Default)]
+pub struct HotkeyTable {
+    bindings: Vec<HotkeyBinding>,
+    engine_active: bool,
+    swallowed: SwallowedKeys,
+}
+
+impl HotkeyTable {
+    /// `repeat`: the OS says this is auto-repeat of a key already held.
+    pub fn key_down(&mut self, keycode: u16, mods: u64, repeat: bool, mask: u64) -> KeyDecision {
+        if !repeat {
+            // A fresh press: a key-up lost earlier must not eat this one.
+            self.swallowed.key_up(keycode);
+        }
+        let action = self
+            .bindings
+            .iter()
+            .find(|b| matches(b.keycode, b.modifiers, keycode, mods, mask))
+            .map(|b| b.action);
+        // A macro hotkey does nothing while the engine is off, so the app in
+        // front should get the keys instead.
+        let will_fire = !repeat
+            && !capture_active()
+            && (self.engine_active || action == Some(HotkeyAction::ToggleEngine));
+        let swallow = should_swallow(&SwallowContext {
+            is_emergency: false,
+            lock_acquired: true,
+            matched: action.is_some(),
+            will_fire,
+        });
+        match self.swallowed.key_down(keycode, swallow) {
+            KeyDownOutcome::SwallowAndFire => KeyDecision { swallow: true, action },
+            KeyDownOutcome::SwallowNoFire => KeyDecision { swallow: true, action: None },
+            KeyDownOutcome::PassThrough => KeyDecision { swallow: false, action: None },
+        }
+    }
+
+    /// Whether to swallow a key-up: only when its key-down was swallowed too.
+    pub fn key_up(&mut self, keycode: u16) -> bool {
+        self.swallowed.key_up(keycode)
+    }
+}
+
+static HOTKEYS: Mutex<HotkeyTable> = Mutex::new(HotkeyTable {
+    bindings: Vec::new(),
+    engine_active: false,
+    swallowed: SwallowedKeys { keys: None },
+});
+
+/// Run `f` on the live table. Held only for a lookup or a swap, so the keyboard
+/// hook never waits on it for longer than that.
+pub fn with_hotkeys<R>(f: impl FnOnce(&mut HotkeyTable) -> R) -> R {
+    f(&mut HOTKEYS.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+pub fn update_hotkeys(bindings: Vec<HotkeyBinding>, engine_active: bool) {
+    with_hotkeys(|table| {
+        table.bindings = bindings;
+        table.engine_active = engine_active;
+    });
 }
 
 // ── Profile migration (MIGR-01, MIGR-03, MIGR-04) ─────────────────────────
@@ -253,6 +346,7 @@ mod tests {
             trigger_modifiers: mods,
             trigger_mode: TriggerMode::Pulse,
             legacy_trigger_key: None,
+            options: Default::default(),
         }
     }
 
@@ -581,5 +675,55 @@ mod tests {
         s.reset();
         assert!(!s.key_up(3));
         assert_eq!(s.key_down(3, false), KeyDownOutcome::PassThrough);
+    }
+
+    // ── Live table ──
+
+    const F: u16 = 3;
+    const CTRL: u64 = 0x4_0000;
+    const ENGINE_KEY: u16 = 97;
+
+    fn table(engine_active: bool) -> (HotkeyTable, HotkeyAction) {
+        let action = HotkeyAction::ToggleMacro(Uuid::new_v4());
+        let bind = |keycode, action| HotkeyBinding { keycode, modifiers: CTRL, action };
+        let bindings = vec![bind(F, action), bind(ENGINE_KEY, HotkeyAction::ToggleEngine)];
+        (HotkeyTable { bindings, engine_active, swallowed: SwallowedKeys::new() }, action)
+    }
+
+    #[test]
+    fn hotkey_press_fires_once_and_is_hidden_until_released() {
+        let (mut table, action) = table(true);
+        let fired = KeyDecision { swallow: true, action: Some(action) };
+        let hidden = KeyDecision { swallow: true, action: None };
+        assert_eq!(table.key_down(F, CTRL, false, MAC_MASK), fired);
+        assert_eq!(table.key_down(F, CTRL, true, MAC_MASK), hidden);
+        // The modifier may be let go first.
+        assert!(table.key_up(F));
+        assert!(!table.key_up(F));
+        assert_eq!(table.key_down(F, CTRL, false, MAC_MASK), fired);
+        // Its key-up got lost: the next press still counts.
+        assert_eq!(table.key_down(F, CTRL, false, MAC_MASK), fired);
+    }
+
+    #[test]
+    fn other_keys_always_reach_the_app_in_front() {
+        let (mut table, _) = table(true);
+        let pass = KeyDecision { swallow: false, action: None };
+        assert_eq!(table.key_down(F, 0, false, MAC_MASK), pass);
+        assert_eq!(table.key_down(F, CTRL | 0x2_0000, false, MAC_MASK), pass);
+        assert_eq!(table.key_down(4, CTRL, false, MAC_MASK), pass);
+        // Held since before the hotkey was set.
+        assert_eq!(table.key_down(F, CTRL, true, MAC_MASK), pass);
+        assert!(!table.key_up(F));
+    }
+
+    #[test]
+    fn engine_off_leaves_only_its_own_hotkey() {
+        let (mut table, _) = table(false);
+        assert!(!table.key_down(F, CTRL, false, MAC_MASK).swallow);
+        assert_eq!(
+            table.key_down(ENGINE_KEY, CTRL, false, MAC_MASK),
+            KeyDecision { swallow: true, action: Some(HotkeyAction::ToggleEngine) }
+        );
     }
 }

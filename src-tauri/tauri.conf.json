@@ -58,5 +58,11 @@
         "languages": ["English"]
       }
     }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEI3NERBRTIzNjZBRTZEODQKUldTRWJhNW1JNjVOdHgwTXgvN0J5UGJCbEhES253TFVJcDBPbEFGN2p6d2dvdy8wR1VmWVlqN2UK",
+      "endpoints": ["https://github.com/ABO896/AutoMux/releases/latest/download/latest.json"]
+    }
   }
 }
