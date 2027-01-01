@@ -5,7 +5,7 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 use uuid::Uuid;
 
-/// D-09/D-10/D-11: debug-only diagnostic counter for `action_tx` overflow.
+/// Debug-only diagnostic counter for `action_tx` overflow.
 /// Incremented on every `try_send` failure across the 3 fire sites below.
 /// Relaxed ordering is sufficient — this is a monotonic diagnostic counter,
 /// not a synchronization primitive. Absent entirely from release builds.
@@ -13,7 +13,7 @@ use uuid::Uuid;
 static ACTION_DROP_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 /// Debug-only accessor for the action-channel drop count, exposed to the
-/// frontend via the `get_debug_action_drop_count` IPC command (D-09).
+/// frontend via the `get_debug_action_drop_count` IPC command.
 /// Not present in release builds.
 #[cfg(debug_assertions)]
 pub fn get_action_drop_count() -> u64 {
@@ -115,7 +115,7 @@ impl IntervalTask {
 
     /// Advance to the next fire time, skipping missed ticks (no burst on resume).
     ///
-    /// WR-06: The formula computes the next tick strictly after `now` to avoid
+    /// The formula computes the next tick strictly after `now` to avoid
     /// the off-by-one where elapsed == exact multiple of interval skips an extra tick.
     /// Uses saturating_mul via u64 arithmetic to avoid u32 overflow on long suspensions.
     fn advance(&mut self) {
@@ -140,7 +140,7 @@ impl IntervalTask {
 }
 
 // ── Core Scheduler ───────────────────────────────────────────────
-// @scheduler-agent: Single async task, no per-macro spawns.
+// Single async task, no per-macro spawns.
 // Supports multi-step ActionSequences: each InterleavedInterval
 // gets its own timeline entry. SustainedHolds fire immediately
 // as HoldStart/HoldRelease events.
@@ -149,7 +149,7 @@ impl IntervalTask {
 // macros. At 32 macros × 4 steps each = 128 entries ≈ 8KB.
 
 /// Key fields of a MacroConfig that determine scheduler behavior.
-/// CR-04: Used to detect whether a running macro needs to be restarted.
+/// Used to detect whether a running macro needs to be restarted.
 #[derive(Debug, Clone, PartialEq)]
 struct RunningConfig {
     interval_ms: u64,
@@ -182,7 +182,7 @@ pub struct Scheduler {
     timeline: BTreeMap<Instant, Vec<StepId>>,
     /// Active sustained holds per macro (for release on stop).
     active_holds: HashMap<Uuid, Vec<InputEvent>>,
-    /// CR-04: Tracks config of currently running macros to avoid unnecessary restart.
+    /// Tracks config of currently running macros to avoid unnecessary restart.
     running_configs: HashMap<Uuid, RunningConfig>,
 }
 
@@ -202,7 +202,7 @@ impl Scheduler {
     }
 
     /// Main loop — runs as a SINGLE tokio task.
-    /// @safety-officer: No additional spawns. Memory bounded by step count.
+    /// No additional spawns. Memory bounded by step count.
     pub async fn run(mut self) {
         let mut precise_timers = false;
         loop {
@@ -249,7 +249,7 @@ impl Scheduler {
                 self.stop_macro(&id).await;
             }
             SchedulerIntent::StopAll => {
-                // @safety-officer: CR-02 — use `.await` (not try_send) for HoldRelease
+                // Use `.await` (not try_send) for HoldRelease
                 // messages on the emergency-stop path so they are guaranteed to be
                 // delivered even when the action channel is near-full.
                 let all_ids: Vec<Uuid> = self.active_holds.keys().copied().collect();
@@ -298,7 +298,7 @@ impl Scheduler {
     /// Expand a MacroConfig's ActionSequence into individual timeline entries
     /// and immediately fire HoldStart for any SustainedHold steps.
     ///
-    /// CR-04: No-ops when the macro is already running with an identical config.
+    /// No-ops when the macro is already running with an identical config.
     /// This prevents transient key-up+key-down on sustained-hold macros when
     /// unrelated state changes (e.g. active-app switch) trigger reevaluate_all_macros.
     async fn start_macro(&mut self, config: MacroConfig) {
@@ -343,8 +343,7 @@ impl Scheduler {
 
         for (index, step) in steps.iter().enumerate() {
             match step {
-                // @safety-officer: CR-01 (09-VERIFICATION.md/09-REVIEW.md) — use
-                // `.await` (not try_send) for HoldStart delivery, mirroring
+                // Use `.await` (not try_send) for HoldStart delivery, mirroring
                 // `release_holds` (above) and `StopAll`'s guarantee, so a
                 // Hold-mode macro can never be recorded in `active_holds` as
                 // "held" (and shown as such by the frontend's
@@ -392,7 +391,7 @@ impl Scheduler {
             self.active_holds.insert(macro_id, holds);
         }
 
-        // CR-04: Record running config so we can skip no-op restarts.
+        // Record running config so we can skip no-op restarts.
         self.running_configs.insert(macro_id, new_running);
     }
 
@@ -415,15 +414,14 @@ impl Scheduler {
         // Release all sustained holds.
         self.release_holds(macro_id).await;
 
-        // CR-04: Clear running config so the macro can be restarted fresh.
+        // Clear running config so the macro can be restarted fresh.
         self.running_configs.remove(macro_id);
     }
 
     /// Send HoldRelease for all active sustained holds of a macro.
     ///
-    /// @safety-officer: CR-01 (09-VERIFICATION.md/09-REVIEW.md) — use `.await`
-    /// (not try_send) for HoldRelease messages on the per-macro stop path,
-    /// mirroring StopAll's guarantee (CR-02, above), so delivery is
+    /// Use `.await` (not try_send) for HoldRelease messages on the per-macro stop path,
+    /// mirroring StopAll's guarantee (above), so delivery is
     /// guaranteed even when the action channel is near-full. A dropped
     /// HoldRelease here would mean `active_holds.remove` has already run —
     /// the scheduler believes the hold is released while the underlying
@@ -453,8 +451,8 @@ impl Scheduler {
                 for step_id in step_ids {
                     if let Some(task) = self.interval_tasks.get_mut(&step_id) {
                         // Two-Phase: signal the StateActor.
-                        // @safety-officer: try_send backpressure — drops on overflow.
-                        // D-09/D-10: overflow is counted + logged in debug builds
+                        // try_send backpressure — drops on overflow.
+                        // Overflow is counted + logged in debug builds
                         // (see ACTION_DROP_COUNT) so it is diagnosable, not silent.
                         if self
                             .action_tx
@@ -497,7 +495,7 @@ impl Scheduler {
 }
 
 // ── Stress Test ──────────────────────────────────────────────────
-// @safety-officer: AFK farm simulation test.
+// AFK farm simulation test.
 // Verifies that sustained holds + interleaved intervals work
 // concurrently without jitter or channel overflow.
 
@@ -655,7 +653,7 @@ mod tests {
             }
         }
 
-        // Assertions — @safety-officer verified:
+        // Assertions
         assert_eq!(hold_starts, 1, "Exactly one HoldStart for right-click");
         assert_eq!(hold_releases, 1, "Exactly one HoldRelease for right-click");
         // 500ms / 50ms = ~10 fires, allow ±5 for timer imprecision.
@@ -786,7 +784,7 @@ mod tests {
         (timestamps.len(), stddev)
     }
 
-    /// D-06a/EXEC-01/EXEC-02: proves two macros at different intervals fire
+    /// Proves two macros at different intervals fire
     /// CONCURRENTLY — neither blocks or serializes behind the other.
     ///
     /// Macro A @ 50ms and macro B @ 80ms are started back-to-back and run for
@@ -905,7 +903,7 @@ mod tests {
         );
     }
 
-    /// D-06b: proves stopping one running macro does not affect another
+    /// Proves stopping one running macro does not affect another
     /// concurrently running macro.
     #[tokio::test]
     async fn parallel_stop_one_keeps_other() {
@@ -1023,8 +1021,7 @@ mod tests {
         );
     }
 
-    /// 09-VERIFICATION.md gap (09-REVIEW.md CR-01): proves the per-macro stop
-    /// path (`stop_macro` → `release_holds`) delivers `HoldRelease` even when
+    /// Proves the per-macro stop path (`stop_macro` → `release_holds`) delivers `HoldRelease` even when
     /// `action_tx` is saturated at stop time, mirroring the guarantee
     /// `StopAll` already provides (scheduler/mod.rs:214-234).
     ///
@@ -1034,8 +1031,8 @@ mod tests {
     /// `try_recv`) lets a blocked `.await` send make progress as soon as the
     /// consumer frees the slot — a `try_recv` drain would not.
     ///
-    /// RED (pre-fix, `try_send`): hold_releases == 0 — the release is
-    /// dropped by the full channel. GREEN (post-fix, `.await`): hold_releases
+    /// With `try_send`: hold_releases == 0 — the release is
+    /// dropped by the full channel. With `.await`: hold_releases
     /// == 1 — delivery is guaranteed.
     #[tokio::test]
     async fn stop_macro_release_delivered_under_saturation() {
@@ -1101,8 +1098,7 @@ mod tests {
         );
     }
 
-    /// 09-VERIFICATION.md gap (09-REVIEW.md CR-01): proves `start_macro`'s
-    /// `SustainedHold` branch delivers `HoldStart` even when `action_tx` is
+    /// Proves `start_macro`'s `SustainedHold` branch delivers `HoldStart` even when `action_tx` is
     /// saturated at start time — the mirror-image of
     /// `stop_macro_release_delivered_under_saturation` above.
     ///
@@ -1113,9 +1109,9 @@ mod tests {
     /// progress as soon as the consumer frees the slot — a `try_recv` drain
     /// would not.
     ///
-    /// RED (pre-fix, `try_send`): hold_starts == 1 — the second macro's
+    /// With `try_send`: hold_starts == 1 — the second macro's
     /// HoldStart is dropped by the full channel (phantom-held: active_holds
-    /// records it as held with nothing injected). GREEN (post-fix, `.await`):
+    /// records it as held with nothing injected). With `.await`:
     /// hold_starts == 2 — delivery is guaranteed for both macros.
     #[tokio::test]
     async fn start_macro_hold_start_delivered_under_saturation() {

@@ -55,7 +55,7 @@ const DOM_KEYCODE_TO_CGKEYCODE: Record<string, number> = {
   Escape: 53,
   // Punctuation (values are the reverse of the CGKEYCODE_TO_NAME glyph rows below).
   // IntlBackslash is deliberately omitted on macOS: its kVK_ISO_Section value is
-  // unverified (RESEARCH A7), so it is Windows-only until confirmed on hardware.
+  // unverified, so it is Windows-only until confirmed on hardware.
   Minus: 27,
   Equal: 24,
   BracketLeft: 33,
@@ -169,7 +169,7 @@ const DOM_KEYCODE_TO_VK: Record<string, number> = {
   Numpad5: 0x65, Numpad6: 0x66, Numpad7: 0x67, Numpad8: 0x68, Numpad9: 0x69,
   NumpadMultiply: 0x6a, NumpadAdd: 0x6b, NumpadSubtract: 0x6d, NumpadDecimal: 0x6e, NumpadDivide: 0x6f,
   // Modifiers are deliberately absent: a modifier must never be expressible as
-  // a trigger (BIND-03). Their display names live in VK_TO_NAME only.
+  // a trigger. Their display names live in VK_TO_NAME only.
 };
 
 // Maps Windows VK code integer → human-readable display name.
@@ -223,7 +223,7 @@ export function domKeycodeToNative(code: string): number | null {
  * macOS: looks up CGKeyCode in CGKEYCODE_TO_NAME
  * Windows: looks up VK code in VK_TO_NAME
  *
- * Falls back to "Key {nativeCode}" when no entry exists (D-03).
+ * Falls back to "Key {nativeCode}" when no entry exists.
  */
 export function resolveKeyName(nativeCode: number): string {
   const nameMap = IS_MACOS ? CGKEYCODE_TO_NAME : VK_TO_NAME;
@@ -232,7 +232,7 @@ export function resolveKeyName(nativeCode: number): string {
 
 
 // DOM e.code values that are modifiers. Capture classifies by this set rather
-// than by a table-lookup miss, so a modifier keypress can never commit (BIND-03).
+// than by a table-lookup miss, so a modifier keypress can never commit.
 const MODIFIER_CODES = new Set<string>([
   "ShiftLeft", "ShiftRight", "ControlLeft", "ControlRight",
   "AltLeft", "AltRight", "MetaLeft", "MetaRight", "CapsLock", "Fn",
@@ -243,8 +243,8 @@ export function isModifierCode(code: string): boolean {
 }
 
 /**
- * Format a (keycode, modifier-bits) pair in the platform's native convention
- * (BIND-07). Bit values mirror computeModifiers in App.tsx and the pinned Rust
+ * Format a (keycode, modifier-bits) pair in the platform's native convention.
+ * Bit values mirror computeModifiers in App.tsx and the pinned Rust
  * constants.
  *
  * macOS: unseparated glyphs in Control, Option, Shift, Command order + key name.

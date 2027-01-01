@@ -58,7 +58,7 @@ pub enum HeldInput {
 /// Records injected presses at the injection site, so they can be released
 /// when the app stops abruptly.
 ///
-/// @safety-officer: this must not be derived from observing the event stream.
+/// This must not be derived from observing the event stream.
 /// macOS events posted at the session level never reach our HID-level tap, so
 /// a tap-fed registry stays empty and an emergency stop releases nothing.
 /// Never post an event while the lock is held.
@@ -149,7 +149,7 @@ pub fn release_held_before_exit() {
 /// macros, then ends the process from another thread: the hook has to return
 /// first, or the OS would still pass the shortcut on (⌘⇧Q is macOS's Log Out).
 ///
-/// @safety-officer: input has already stopped when this returns. The exit is
+/// Input has already stopped when this returns. The exit is
 /// unconditional and waits on nothing.
 pub fn emergency_stop() {
     release_held_before_exit();
@@ -169,13 +169,12 @@ pub mod macos;
 #[cfg(target_os = "windows")]
 pub mod windows;
 
-/// @safety-officer: LLKHF_INJECTED marks a `WH_KEYBOARD_LL` event as
+/// LLKHF_INJECTED marks a `WH_KEYBOARD_LL` event as
 /// `SendInput`/`keybd_event`-synthesized. Windows' `hook_callback`
 /// (`platform/windows/mod.rs`) MUST treat these identically to the macOS
 /// CGEventTap's `LLMHF_INJECTED` guard (`platform/macos/observer.rs:279-281`)
 /// by skipping the emergency-stop check AND hotkey matching, or a macro's
-/// own injected keystroke can self-trigger a toggle or emergency stop
-/// (CR-02, `.planning/todos/pending/2026-07-23-windows-hook-injected-event-filtering.md`).
+/// own injected keystroke can self-trigger a toggle or emergency stop.
 ///
 /// Defined here in `platform/mod.rs` rather than inside `platform::windows`
 /// because `pub mod windows;` above is itself gated
@@ -195,7 +194,7 @@ pub(crate) fn flags_indicate_injected(flags: u32) -> bool {
     flags & LLKHF_INJECTED != 0
 }
 
-/// CR-02: `hook_callback` only compiles under `#[cfg(target_os = "windows")]`,
+/// `hook_callback` only compiles under `#[cfg(target_os = "windows")]`,
 /// and this host has no `x86_64-pc-windows-msvc` target installed, so it
 /// cannot be exercised end-to-end here. `flags_indicate_injected` was
 /// extracted as a plain, host-portable `u32 -> bool` predicate specifically

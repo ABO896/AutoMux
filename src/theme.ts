@@ -9,7 +9,7 @@ const STORAGE_KEY = "automux.theme_preference";
 /**
  * Read the stored theme preference from localStorage.
  *
- * T-10-03: validates the stored value is exactly one of "system" / "light" /
+ * Validates the stored value is exactly one of "system" / "light" /
  * "dark" — any unrecognized or absent value falls back to "system" rather
  * than being trusted as-is.
  */

@@ -56,11 +56,11 @@ pub fn set_precise_timers(on: bool) {
 /// Used instead of `AXIsProcessTrusted()`, which caches its answer per process
 /// and keeps returning false after a grant on macOS 15 and later.
 fn can_create_tap(options: CGEventTapOptions) -> bool {
-    // @safety-officer: this probe must not touch TAP_INITIALIZED/TAP_STARTING;
+    // This probe must not touch TAP_INITIALIZED/TAP_STARTING;
     // only initialize_tap() in observer.rs does. The event type is one almost
     // nothing emits, so the instant an active probe exists delays no input.
     //
-    // @safety-officer: idle-input-lag-freeze fix. The UI polls this every 3 s, and
+    // Idle-input-lag-freeze fix. The UI polls this every 3 s, and
     // a tap that is only released stays registered with the WindowServer until
     // system-wide taps slow all input. core-graphics 0.25 invalidates it on drop.
     CGEventTap::new(

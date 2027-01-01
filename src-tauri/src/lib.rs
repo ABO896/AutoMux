@@ -49,14 +49,14 @@ pub fn run() {
             // Two-Phase Dispatch channel: Scheduler → StateActor
             let (action_tx, action_rx) = mpsc::channel::<scheduler::ActionReady>(1024);
 
-            // ── Task 5.1: Initialize ProfileManager ──
+            // ── Initialize ProfileManager ──
             let profile_mgr = Arc::new(ProfileManager::from_app_handle(app.handle())?);
             app.manage(profile_mgr.clone());
             let settings_store = settings::SettingsStore::new(app.path().app_data_dir()?);
             app.manage(ipc::FullSize::default());
             app.manage(update::PendingUpdate::default());
 
-            // ── Startup Restoration (RELY-04) ──
+            // ── Startup Restoration ──
             // The first intent queued, so the UI's initial get_state sees the result.
             let after_emergency_stop = persistence::init_emergency_stop_flag(app.handle());
             state_tx
@@ -92,7 +92,7 @@ pub fn run() {
                 let mut observer = MacPlatformObserver::new();
                 observer.start_observing();
                 platform::macos::observer::spawn_tap_watchdog();
-                // Observer is owned by Tauri managed state for full app lifetime (SAFE-02).
+                // Observer is owned by Tauri managed state for full app lifetime.
                 app.manage(observer);
             }
             #[cfg(target_os = "windows")]

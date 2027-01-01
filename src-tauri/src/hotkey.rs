@@ -1,4 +1,4 @@
-//! Platform-neutral trigger-chord logic (Phase 11).
+//! Platform-neutral trigger-chord logic.
 //!
 //! A trigger is a *chord*: a keycode plus a normalized 4-bit modifier mask
 //! (Shift, Control, Alt/Option, Cmd/Win), modifier mandatory. This module is
@@ -30,14 +30,14 @@ pub const NATIVE_MASK: u64 = WIN_MASK;
 
 /// Reduce a raw modifier value to the mask. Strips CapsLock, NumLock, Fn and
 /// device-dependent (left/right) bits so left and right modifiers are
-/// indistinguishable (D-13, D-14).
+/// indistinguishable.
 pub fn normalize(raw: u64, mask: u64) -> u64 {
     raw & mask
 }
 
 /// Exact chord match: keycode equality AND equality (not containment) of the
 /// two normalized masks. The single normalizer used by the conflict check and
-/// runtime dispatch (D-15, BIND-06).
+/// runtime dispatch.
 pub fn matches(
     binding_key: u16,
     binding_mods: u64,
@@ -140,7 +140,7 @@ pub struct SwallowContext {
 
 /// Decide whether a key event must be swallowed.
 ///
-/// @safety-officer: every uncertain input resolves to "pass the event
+/// Every uncertain input resolves to "pass the event
 /// through" — swallowing on uncertainty eats the user's typing. The emergency
 /// check is first and unconditional.
 pub fn should_swallow(ctx: &SwallowContext) -> bool {
@@ -180,7 +180,7 @@ impl SwallowedKeys {
     }
 
     /// Key-down step. `swallow` is the result of `should_swallow` for a fresh
-    /// press. A keycode already recorded is an auto-repeat (D-11).
+    /// press. A keycode already recorded is an auto-repeat.
     pub fn key_down(&mut self, keycode: u16, swallow: bool) -> KeyDownOutcome {
         let keys = self.keys.get_or_insert_default();
         if keys.contains(&keycode) {
@@ -194,7 +194,7 @@ impl SwallowedKeys {
         }
     }
 
-    /// Key-up step: decided by keycode alone, never modifiers (D-10).
+    /// Key-up step: decided by keycode alone, never modifiers.
     pub fn key_up(&mut self, keycode: u16) -> bool {
         self.keys.get_or_insert_default().remove(&keycode)
     }
@@ -294,7 +294,7 @@ pub fn update_hotkeys(bindings: Vec<HotkeyBinding>, engine_active: bool) {
     });
 }
 
-// ── Profile migration (MIGR-01, MIGR-03, MIGR-04) ─────────────────────────
+// ── Profile migration ─────────────────────────
 
 /// Current profile schema version. 0 = pre-v2.1 (bare-key triggers allowed);
 /// 1 = mandatory-modifier triggers.
@@ -308,7 +308,7 @@ pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 /// built — clearing, not merely disabling, is what makes it structurally
 /// unable to fire), and the macro is disabled.
 ///
-/// @safety-officer: total and idempotent — no unwrap, no indexing, no
+/// Total and idempotent — no unwrap, no indexing, no
 /// panicking arithmetic. Running it twice yields an identical profile.
 pub fn migrate_profile(profile: &mut crate::persistence::ProfileData) {
     for m in profile.macros.values_mut() {
@@ -438,9 +438,9 @@ mod tests {
         assert_eq!(p.schema_version, CURRENT_SCHEMA_VERSION);
     }
 
-    /// MIGR-03: `migrate_profile` must be total — panic-free on every shape a
+    /// `migrate_profile` must be total — panic-free on every shape a
     /// deserializable `ProfileData` can express. Table-driven over the edge
-    /// shapes named in Task 2's behavior list.
+    /// shapes.
     #[test]
     fn migrate_totality_table() {
         // Empty macro map.

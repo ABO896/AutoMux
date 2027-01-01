@@ -26,10 +26,10 @@ use objc2_foundation::{NSNotification, NSObject};
 static ACTIVE_APP: OnceLock<Mutex<Option<String>>> = OnceLock::new();
 /// Channel sender so the CGEventTap callback can push Intents into the StateActor.
 static STATE_TX: OnceLock<tokio::sync::mpsc::Sender<crate::state::Intent>> = OnceLock::new();
-/// @safety-officer: Atomic guard — guarantees `initialize_tap()` spawns at most
+/// Atomic guard — guarantees `initialize_tap()` spawns at most
 /// ONE thread, even if called concurrently from multiple sites.
 static TAP_INITIALIZED: AtomicBool = AtomicBool::new(false);
-/// @safety-officer: In-flight spawn guard — prevents a second spawn attempt
+/// In-flight spawn guard — prevents a second spawn attempt
 /// during the window between `TAP_INITIALIZED` being reset to `false` (after a
 /// failed CGEventTap creation) and the next poll cycle arriving.  The sequence is:
 ///
@@ -94,7 +94,7 @@ fn app_identifier(app: &NSRunningApplication) -> Option<String> {
 
 /// Record the active app and tell the StateActor.
 ///
-/// @safety-officer: an unidentifiable app must be reported as `None`, not
+/// An unidentifiable app must be reported as `None`, not
 /// skipped — otherwise a macro scoped to the previous app keeps firing into it.
 fn publish_active_app(app: &NSRunningApplication) {
     let id = app_identifier(app);
@@ -115,7 +115,7 @@ pub fn is_tap_initialized() -> bool {
 ///
 /// **Idempotent**: the first call spawns a tap thread; subsequent calls are no-ops.
 ///
-/// @safety-officer: Two AtomicBool guards prevent double-spawn under the TOCTOU race
+/// Two AtomicBool guards prevent double-spawn under the TOCTOU race
 /// that arises when the spawned thread resets `TAP_INITIALIZED` to `false` (on failure)
 /// before the next poll cycle fires:
 ///
@@ -193,7 +193,7 @@ fn run_tap() {
         }
         // Accessibility was granted meanwhile: let the watchdog start a better tap.
         //
-        // @safety-officer: the other way round, all input can hang while a tap that
+        // The other way round, all input can hang while a tap that
         // may no longer filter stays in place, so it has to go quickly.
         if filtering != super::can_filter_events() {
             return;
@@ -233,7 +233,7 @@ fn on_tap_event(event_type: CGEventType, event: &CGEvent) -> CallbackResult {
 
     // ══════════════════════════════════════════════════════════
     // HARDCODED EMERGENCY STOP — Cmd+Shift+Q  (ALWAYS FIRST)
-    // @safety-officer: This block MUST remain the first branch. It fires before
+    // This block MUST remain the first branch. It fires before
     //   any configurable hotkey, so nothing can suppress it. Extra modifiers do
     //   not stop it either.
     // ══════════════════════════════════════════════════════════
@@ -263,7 +263,7 @@ fn on_tap_event(event_type: CGEventType, event: &CGEvent) -> CallbackResult {
 
 /// Restart the tap whenever it is down but permission is granted.
 ///
-/// @safety-officer: without the tap there are no hotkeys and no emergency stop.
+/// Without the tap there are no hotkeys and no emergency stop.
 /// The frontend also polls, but its timers are throttled or suspended while the
 /// window is hidden — exactly when macros usually run.
 pub fn spawn_tap_watchdog() {
@@ -307,7 +307,7 @@ impl PlatformObserver for MacPlatformObserver {
         let notif_name = unsafe { NSWorkspaceDidActivateApplicationNotification };
 
         let handler = RcBlock::new(|notification_ptr: NonNull<NSNotification>| {
-            // G-09-1c: read the activated app directly from the notification's own
+            // Read the activated app directly from the notification's own
             // userInfo payload — this is the app that just activated and is not
             // subject to the re-query race that frontmostApplication() has. Fall
             // back to frontmostApplication() only if the userInfo lookup yields
@@ -326,7 +326,7 @@ impl PlatformObserver for MacPlatformObserver {
             }
         });
 
-        // G-09-1c: registered via a raw msg_send! (rather than the typed
+        // Registered via a raw msg_send! (rather than the typed
         // addObserverForName_object_queue_usingBlock) specifically so a nil
         // return is observable here as None — a failed registration is logged
         // below instead of being silently swallowed.
@@ -355,7 +355,7 @@ impl PlatformObserver for MacPlatformObserver {
         }
 
         // 2. CGEventTap — only if listening is already allowed
-        // WR-04: Log when initialize_tap returns false so tap failures surface.
+        // Log when initialize_tap returns false so tap failures surface.
         if super::check_input_monitoring() {
             let ok = initialize_tap();
             if !ok {
@@ -385,7 +385,7 @@ impl PlatformObserver for MacPlatformObserver {
 
 impl Drop for MacPlatformObserver {
     fn drop(&mut self) {
-        // Called by Tauri's managed state drop at app shutdown (SAFE-02).
+        // Called by Tauri's managed state drop at app shutdown.
         // Ensures the NSWorkspace notification observer is unregistered cleanly.
         self.stop_observing();
     }
@@ -395,7 +395,7 @@ impl Drop for MacPlatformObserver {
 mod tests {
     use core_graphics::event::CGEventFlags;
 
-    /// UX-13: Pin the macOS CGEventFlag* bit values so the frontend/backend
+    /// Pin the macOS CGEventFlag* bit values so the frontend/backend
     /// bit layout cannot silently drift. The frontend's `computeModifiers`
     /// sends these exact bit values in `trigger_modifiers`; the macOS
     /// `hook_callback` compares against `flags.bits()`. If the constants

@@ -68,7 +68,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
 
 /// Keep the menu's check mark right.
 ///
-/// @safety-officer: called by the StateActor, which also injects all input, so it
+/// Called by the StateActor, which also injects all input, so it
 /// must never wait for the main thread: an open menu can keep that busy for as
 /// long as the user likes.
 pub fn show_engine_state(app: &AppHandle, on: bool) {

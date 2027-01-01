@@ -13,7 +13,7 @@ pub fn cursor_position() -> Option<(f64, f64)> {
 
 /// macOS input injection via CoreGraphics.
 ///
-/// @safety-officer: CGEventSource wraps a NonNull pointer that is NOT Send.
+/// CGEventSource wraps a NonNull pointer that is NOT Send.
 /// We create a fresh CGEventSource per injection call instead of storing one,
 /// because the StateActor runs on a tokio Send task. Creation cost is negligible
 /// (~200ns — it's a CF object lookup, not a system call).
@@ -27,7 +27,7 @@ impl MacInputProvider {
     /// Create a CGEventSource for the current call.
     ///
     /// Returns `None` if the OS cannot allocate the source under resource pressure.
-    /// All callers guard with `let Some(source) = Self::source() else { return; }` — D-08.
+    /// All callers guard with `let Some(source) = Self::source() else { return; }`.
     fn source() -> Option<CGEventSource> {
         CGEventSource::new(CGEventSourceStateID::HIDSystemState).ok()
     }
@@ -52,7 +52,7 @@ impl MacInputProvider {
     fn post_mouse_button(button: MouseButton, is_down: bool, click: u8, at: Option<(f64, f64)>) {
         let Some(source) = Self::source() else { return; };
         // A mouse event always carries a position, and takes the cursor there.
-        // @safety-officer: a release is posted even if the cursor cannot be read,
+        // A release is posted even if the cursor cannot be read,
         // because a wrong position is better than a button that stays down.
         let position = at.or_else(cursor_position).or((!is_down).then_some((0.0, 0.0)));
         let Some((x, y)) = position else { return; };

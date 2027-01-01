@@ -1,6 +1,6 @@
 //! Profile persistence layer.
 //!
-//! @architect: Saves/loads named JSON profiles to/from the user's
+//! Saves/loads named JSON profiles to/from the user's
 //! platform-specific app data directory:
 //!   - macOS:   ~/Library/Application Support/com.alvaro.automux/profiles/
 //!   - Windows: %APPDATA%/com.alvaro.automux/profiles/
@@ -9,7 +9,7 @@
 //! Changes are auto-saved to the active profile, which is remembered across
 //! launches and restored on startup ("Default" until the user picks another).
 //!
-//! @performance-tuner: All I/O is async via `tokio::fs`. JSON parsing uses
+//! All I/O is async via `tokio::fs`. JSON parsing uses
 //! `serde_json` which handles multi-MB configs without issue. A 1000-macro
 //! config serializes to ~200KB — well under the 60MB RAM limit.
 
@@ -41,7 +41,7 @@ pub struct ProfileData {
     /// Whether the engine should auto-start when this profile loads.
     #[serde(default = "default_true")]
     pub engine_active: bool,
-    /// Profile schema version (MIGR-03). Absent in every pre-v2.1 file, which
+    /// Profile schema version. Absent in every pre-v2.1 file, which
     /// reads as 0. See `crate::hotkey::CURRENT_SCHEMA_VERSION`.
     #[serde(default)]
     pub schema_version: u32,
@@ -71,7 +71,7 @@ pub struct ProfileSummary {
 
 /// Manages profile persistence on the filesystem.
 ///
-/// @safety-officer: All file operations are sandboxed to the app data
+/// All file operations are sandboxed to the app data
 /// directory. Profile names are sanitized to prevent path traversal.
 #[derive(Clone)]
 pub struct ProfileManager {
@@ -174,7 +174,7 @@ impl ProfileManager {
     }
 
     /// Whether a profile file exists on disk for `name`. Used by the
-    /// `Intent::LoadProfile` handler (Task 3) to decide whether a failed
+    /// `Intent::LoadProfile` handler to decide whether a failed
     /// load should arm the auto-save guard — only an EXISTING-but-unreadable
     /// file arms it; a genuine first run (no file at all) must not be
     /// permanently blocked.
@@ -190,7 +190,7 @@ impl ProfileManager {
         PathBuf::from(backup)
     }
 
-    /// One-time pre-migration backup (A-05, Task 3). Copies the pre-existing
+    /// One-time pre-migration backup. Copies the pre-existing
     /// bytes at `path` to a sibling `.pre-v2.1.bak` path, skipping the write
     /// if that path already exists so a second load cannot clobber the
     /// original backup. Best-effort: a copy failure is discarded, never
@@ -244,8 +244,8 @@ impl ProfileManager {
             .map_err(|e| format!("Failed to parse profile '{}': {}", name, e))?;
 
         // Refuse a profile from a newer app version rather than silently
-        // downgrading it and dropping fields this version doesn't know about
-        // (A-09, MIGR-03). Checked before migration; returning Err here
+        // downgrading it and dropping fields this version doesn't know about.
+        // Checked before migration; returning Err here
         // reuses the existing read-only failure path, so the file on disk
         // is left untouched.
         if profile.schema_version > crate::hotkey::CURRENT_SCHEMA_VERSION {
@@ -256,17 +256,16 @@ impl ProfileManager {
             ));
         }
 
-        // One-time pre-migration backup (A-05): copy the pre-existing bytes
+        // One-time pre-migration backup: copy the pre-existing bytes
         // aside before the first migrating save touches this file. This is a
         // copy of the bytes just read, not a write of migrated state, so
-        // MIGR-03's "failed load leaves the saved profile untouched" is
-        // unaffected. Best-effort — a backup failure never fails the load.
+        // a failed load still leaves the saved profile untouched. Best-effort — a backup failure never fails the load.
         if profile.schema_version < crate::hotkey::CURRENT_SCHEMA_VERSION {
             Self::backup_pre_migration(&path).await;
         }
 
         // Migrate in memory only — no disk write here, so a failed or refused
-        // load leaves the saved file untouched (MIGR-03).
+        // load leaves the saved file untouched.
         crate::hotkey::migrate_profile(&mut profile);
 
         #[cfg(debug_assertions)]
@@ -333,7 +332,7 @@ impl ProfileManager {
     }
 }
 
-// ── Task 7-02: TCC was-ever-granted sentinel file (COMPAT-05) ──
+// ── TCC was-ever-granted sentinel file ──
 //
 // macOS invalidates both Accessibility and Input Monitoring grants whenever
 // the app's code-signing identity changes (e.g. a signed-build upgrade).
@@ -375,7 +374,7 @@ pub fn init_emergency_stop_flag(app_handle: &tauri::AppHandle) -> bool {
         .exists()
 }
 
-/// @safety-officer: call only after held inputs are released, so a slow disk
+/// Call only after held inputs are released, so a slow disk
 /// can never delay that. Best-effort.
 pub fn write_emergency_stop_flag() {
     if let Some(path) = EMERGENCY_STOP_FLAG.get() {
@@ -391,7 +390,7 @@ pub fn clear_emergency_stop_flag() {
 
 /// Write the sentinel file. Best-effort; failures are silently dropped
 /// because the flag is advisory (TCC flag tampering is not a security
-/// boundary — see RESEARCH §Security Domain). Called on every successful
+/// boundary). Called on every successful
 /// Accessibility grant (idempotent: file content is always `b"1"`).
 pub fn write_tcc_granted_flag(app_handle: &tauri::AppHandle) {
     if let Some(path) = tcc_granted_flag_path(app_handle) {
@@ -469,7 +468,7 @@ mod tests {
         std::fs::remove_dir_all(&mgr.profiles_dir).unwrap();
     }
 
-    /// @performance-tuner: Verify that a large config stays well under 60MB.
+    /// Verify that a large config stays well under 60MB.
     /// 1000 macros with 5 steps each ≈ 200KB JSON. In-memory HashMap is ~400KB.
     #[test]
     fn large_config_memory_check() {
@@ -538,12 +537,11 @@ mod tests {
         );
     }
 
-    /// T-k9l-01 / 09-REVIEW.md CR-01 / 09-VERIFICATION.md Out-of-Scope Finding #1:
-    /// guards the durable data-safety contract that `Intent::LoadProfile`'s Task-1
-    /// handler fix depends on — a failed `load_profile()` must never overwrite
+    /// Guards the durable data-safety contract that the `Intent::LoadProfile`
+    /// handler depends on — a failed `load_profile()` must never overwrite
     /// `default.json` and must leave a previously saved profile fully intact on
-    /// disk. The in-memory `state.macros` preservation asserted by that fix is
-    /// verified structurally in the handler itself (Task 1); a `StateActor`-level
+    /// disk. The in-memory `state.macros` preservation done by that handler is
+    /// verified structurally in the handler itself; a `StateActor`-level
     /// test is infeasible here because `StateActor.app_handle` is a concrete
     /// `tauri::AppHandle<Wry>` that cannot be produced headlessly, which is why
     /// this whole suite tests at the `AppState`/`ProfileData`/`ProfileManager`
@@ -612,7 +610,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Task 2 / MIGR-03 (A-09): a profile whose `schema_version` exceeds the
+    /// A profile whose `schema_version` exceeds the
     /// current constant is refused — `load_profile` returns `Err` naming both
     /// versions — rather than silently downgraded, and the file on disk is
     /// byte-identical afterwards.
@@ -651,7 +649,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Task 2 / MIGR-03: extends the existing malformed-JSON guarantee to the
+    /// Extends the existing malformed-JSON guarantee to the
     /// migration path — a parse failure returns `Err` and the file on disk is
     /// byte-identical afterwards.
     #[tokio::test]
@@ -679,7 +677,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Task 2: an unknown extra field is ignored by serde and the profile
+    /// An unknown extra field is ignored by serde and the profile
     /// still loads.
     #[tokio::test]
     async fn unknown_extra_field_still_loads() {
@@ -702,7 +700,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Task 3 / A-05: a below-current schema_version profile triggers exactly
+    /// A below-current schema_version profile triggers exactly
     /// one pre-migration backup, and a second load leaves it intact rather
     /// than overwriting it with (now-migrated) content.
     #[tokio::test]
@@ -742,7 +740,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Task 3: a current-version profile triggers no backup write.
+    /// A current-version profile triggers no backup write.
     #[tokio::test]
     async fn current_schema_triggers_no_backup() {
         let dir = std::env::temp_dir().join(format!("automux_test_{}", Uuid::new_v4()));
@@ -769,7 +767,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Task 3: a backup write failure is best-effort and must not turn a
+    /// A backup write failure is best-effort and must not turn a
     /// successful load into an error. Forced by pre-creating a directory at
     /// the backup path, so `tokio::fs::copy` fails to write there.
     #[tokio::test]

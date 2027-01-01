@@ -10,13 +10,6 @@ src-tauri/target/
 .env
 .env.local
 
-# Agent State (internal development metadata)
-.agents/
-.antigravity/
-.agent/
-AGENTS.md
-RULES.md
-
 # Scratch test files
 src-tauri/test.rs
 src-tauri/test2.rs

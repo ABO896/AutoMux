@@ -4,7 +4,7 @@
 //! injection on Windows using the `windows` crate. All injection goes through
 //! `SendInput`, which operates at the user-mode level.
 //!
-//! @safety-officer: Emergency Stop flushes are supported via `flush_held_inputs()`.
+//! Emergency Stop flushes are supported via `flush_held_inputs()`.
 //! The InputTracking registry mirrors the macOS implementation for parity.
 
 #[cfg(target_os = "windows")]
@@ -224,7 +224,7 @@ unsafe fn get_app_name_from_hwnd(hwnd: HWND) -> Option<String> {
     // Longer than MAX_PATH: an app installed deeper than that must stay targetable.
     let mut buf = [0u16; 1024];
     let mut len = buf.len() as u32;
-    // @safety-officer: MEM-01 — close the process handle on BOTH the success
+    // Close the process handle on BOTH the success
     // and error paths of QueryFullProcessImageNameW. Holding the handle across
     // the `?` propagation would leak a Win32 HANDLE per call (and the kernel
     // process object it references) for the lifetime of the process.
@@ -368,7 +368,7 @@ pub fn set_state_tx(tx: tokio::sync::mpsc::Sender<crate::state::Intent>) {
     let _ = STATE_TX.set(tx);
 }
 
-/// UX-13: Synthesize the Windows MOD_* modifier bitmask from the current
+/// Synthesize the Windows MOD_* modifier bitmask from the current
 /// async key state. Called at the moment of a keypress in `hook_callback` so
 /// the lookup is matched against the modifier state at that instant (not a
 /// snapshot — the hook fires synchronously with the keypress).
@@ -419,21 +419,21 @@ fn mask_lone_modifier() {
     input.send_key_event(UNASSIGNED, false);
 }
 
-// CR-02: `flags_indicate_injected` lives in `platform::mod` (super), not
+// `flags_indicate_injected` lives in `platform::mod` (super), not
 // here, even though it exists specifically to support `hook_callback` below.
 // `pub mod windows;` in `platform/mod.rs` is itself gated
 // `#[cfg(target_os = "windows")]`, so this entire file — and any function
 // defined in it, ungated or not — is compiled out completely on non-Windows
 // hosts. Defining the predicate in the unconditionally-compiled
 // `platform/mod.rs` instead is what actually makes it unit-testable on this
-// macOS host (see the `@safety-officer` doc comment on the definition there
+// macOS host (see the doc comment on the definition there
 // for the full rationale).
 #[cfg(target_os = "windows")]
 unsafe extern "system" fn hook_callback(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if ncode >= 0 {
         let kb_struct = *(lparam.0 as *const KBDLLHOOKSTRUCT);
         let msg_id = wparam.0 as u32;
-        // CR-02: skip the emergency-stop check AND hotkey matching for
+        // Skip the emergency-stop check AND hotkey matching for
         // SendInput-injected events — mirrors the macOS CGEventTap's
         // LLMHF_INJECTED guard at platform/macos/observer.rs:279-281.
         let injected = super::flags_indicate_injected(kb_struct.flags.0);
@@ -450,7 +450,7 @@ unsafe extern "system" fn hook_callback(ncode: i32, wparam: WPARAM, lparam: LPAR
             // Read at this instant: the hook runs synchronously with the press.
             let mods = build_mod_mask();
 
-            // @safety-officer: the emergency stop is always checked first, and
+            // The emergency stop is always checked first, and
             // extra modifiers do not stop it.
             if keycode == WIN_EMERGENCY_KEYCODE && mods & WIN_EMERGENCY_MODS == WIN_EMERGENCY_MODS {
                 println!("EMERGENCY STOP TRIGGERED");
@@ -532,7 +532,7 @@ pub fn initialize_hook() -> bool {
             WINEVENT_OUTOFCONTEXT,
         );
 
-        // WR-03: Check handle validity — SetWinEventHook returns a null handle on failure.
+        // Check handle validity — SetWinEventHook returns a null handle on failure.
         if event_hook.is_invalid() {
             eprintln!("[WindowsObserver] SetWinEventHook failed — no active app tracking");
         }
@@ -547,7 +547,7 @@ pub fn initialize_hook() -> bool {
         }
 
         let _ = UnhookWindowsHookEx(hook.unwrap());
-        // WR-03: Only unhook if the handle is valid.
+        // Only unhook if the handle is valid.
         if !event_hook.is_invalid() {
             let _ = UnhookWinEvent(event_hook);
         }
@@ -641,11 +641,10 @@ mod tests {
         assert!(list_running_apps_impl().is_ok());
     }
 
-    /// UX-13: Pin the Windows MOD_* bit values so the frontend/backend
+    /// Pin the Windows MOD_* bit values so the frontend/backend
     /// bit layout cannot silently drift. The frontend's `computeModifiers`
     /// sends these exact bit values in `trigger_modifiers`; the Windows
-    /// `hook_callback` will synthesize a matching mask via GetAsyncKeyState
-    /// in Plan 08-03. If the constants change, the test fails and the
+    /// `hook_callback` synthesizes a matching mask via GetAsyncKeyState. If the constants change, the test fails and the
     /// frontend/backend must be updated together.
     ///
     /// Sources:

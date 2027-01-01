@@ -1,1 +1,0 @@
-{"content":"SolidJS component splitting best practice: never destructure props (breaks reactive getter chain); use splitProps/mergeProps from solid-js to divide a props object into subsets across multiple child components while preserving reactivity.","source":"web","provider":"websearch","confidence":"LOW","fetched_at":"2026-07-23T14:35:32.725Z","ttl":86400000,"kind":"web"}
